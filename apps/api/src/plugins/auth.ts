@@ -45,6 +45,7 @@ type TenantMfaTokenPayload = {
   email: string;
   tenantSlug: string;
   kind: "tenant_mfa";
+  clientType?: "mobile";
 };
 
 // scope distingue el factor de posesión con el que se emitió la sesión:

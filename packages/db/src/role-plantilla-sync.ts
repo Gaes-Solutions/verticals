@@ -16,6 +16,9 @@ export async function aplicarPlantillasATenant(
   vertical: string | null,
 ): Promise<void> {
   const plantillas = await plantillasParaVertical(vertical);
+  if (plantillas.length === 0) {
+    throw new Error(`No hay plantillas activas para la vertical "${vertical ?? "sin vertical"}"; no se modificaron roles.`);
+  }
   const client = getTenantClient(slug);
   const vigentes = new Set(plantillas.map((p) => p.codigo));
   for (const p of plantillas) {

@@ -1,6 +1,7 @@
 import { PERMISSIONS } from "@gaespos/permissions";
 import type { FastifyPluginAsync } from "fastify";
 import { stripUndefined } from "../../../lib/strip-undefined.js";
+import { getRetailAccessScope, scopedRetailWhere } from "../retail-access-scope.js";
 import {
   type CfdiListQuery,
   cfdiCancelarSchema,
@@ -83,6 +84,10 @@ const cfdisRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.CFDI_EMITIR);
     const { id } = ventaIdParamSchema.parse(req.params);
     const body = cfdiEmitirSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.venta.findFirst({ where: scopedRetailWhere(scope, { id }, { sellerField: "usuarioId" }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Venta no encontrada" });
+    }
     const cfg = await req.tenantPrisma.cfdiConfig.findFirst();
     if (!cfg || !cfg.isActive) {
       return reply.code(409).send({
@@ -113,6 +118,10 @@ const cfdisRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.CFDI_CANCELAR);
     const { id } = cfdiIdParamSchema.parse(req.params);
     const body = cfdiCancelarSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.cfdi.findFirst({ where: scopedRetailWhere(scope, { id }, { branchRelation: "venta", seller: false }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "CFDI no encontrado" });
+    }
     const cfg = await req.tenantPrisma.cfdiConfig.findFirst();
     if (!cfg) {
       return reply
@@ -143,7 +152,8 @@ const cfdisRoutes: FastifyPluginAsync = async (app) => {
   app.get("/cfdis", async (req) => {
     req.requirePerm(PERMISSIONS.CFDI_LEER);
     const q = cfdiListQuerySchema.parse(req.query);
-    const where = buildCfdiWhere(q);
+    const scope = await getRetailAccessScope(req);
+    const where = scopedRetailWhere(scope, buildCfdiWhere(q), { branchRelation: "venta", seller: false });
     const [total, items] = await Promise.all([
       req.tenantPrisma.cfdi.count({ where }),
       req.tenantPrisma.cfdi.findMany({
@@ -171,8 +181,9 @@ const cfdisRoutes: FastifyPluginAsync = async (app) => {
   app.get("/cfdis/:id", async (req, reply) => {
     req.requirePerm(PERMISSIONS.CFDI_LEER);
     const { id } = cfdiIdParamSchema.parse(req.params);
-    const cfdi = await req.tenantPrisma.cfdi.findUnique({
-      where: { id },
+    const scope = await getRetailAccessScope(req);
+    const cfdi = await req.tenantPrisma.cfdi.findFirst({
+      where: scopedRetailWhere(scope, { id }, { branchRelation: "venta", seller: false }),
       include: {
         venta: { select: { id: true, folio: true, total: true } },
         emitidoPor: { select: { id: true, nombre: true } },
@@ -191,8 +202,9 @@ const cfdisRoutes: FastifyPluginAsync = async (app) => {
   app.get("/cfdis/:id/xml", async (req, reply) => {
     req.requirePerm(PERMISSIONS.CFDI_LEER);
     const { id } = cfdiIdParamSchema.parse(req.params);
-    const cfdi = await req.tenantPrisma.cfdi.findUnique({
-      where: { id },
+    const scope = await getRetailAccessScope(req);
+    const cfdi = await req.tenantPrisma.cfdi.findFirst({
+      where: scopedRetailWhere(scope, { id }, { branchRelation: "venta", seller: false }),
       select: { xml: true, folioFiscal: true },
     });
     if (!cfdi?.xml) {
@@ -209,8 +221,9 @@ const cfdisRoutes: FastifyPluginAsync = async (app) => {
   app.get("/cfdis/:id/pdf", async (req, reply) => {
     req.requirePerm(PERMISSIONS.CFDI_LEER);
     const { id } = cfdiIdParamSchema.parse(req.params);
-    const cfdi = await req.tenantPrisma.cfdi.findUnique({
-      where: { id },
+    const scope = await getRetailAccessScope(req);
+    const cfdi = await req.tenantPrisma.cfdi.findFirst({
+      where: scopedRetailWhere(scope, { id }, { branchRelation: "venta", seller: false }),
       select: { pdfBase64: true, folioFiscal: true },
     });
     if (!cfdi?.pdfBase64) {

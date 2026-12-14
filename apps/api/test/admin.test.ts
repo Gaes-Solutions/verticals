@@ -3,6 +3,7 @@ import { hash as argon2Hash } from "@node-rs/argon2";
 import type { FastifyInstance } from "fastify";
 import { authenticator } from "otplib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { loadAdminMfaById } from "../src/modules/auth/service.js";
 import {
   buildTestApp,
   cleanupTestTenants,
@@ -109,11 +110,14 @@ describe("auth admin + MFA TOTP", () => {
     expect(login.json().mfaRequired).toBe(true);
     const mfaToken = login.json().mfaToken as string;
 
-    const admin = await masterPrisma.adminUser.findUniqueOrThrow({
+    const adminRef = await masterPrisma.adminUser.findUniqueOrThrow({
       where: { email: SUPER.email },
+      select: { id: true },
     });
+    const admin = await loadAdminMfaById(adminRef.id, masterPrisma);
+    if (!admin?.mfaSecret) throw new Error("Falta el secreto TOTP de prueba");
     await resetAdminMfaStep(SUPER.email);
-    const code = authenticator.generate(admin.mfaSecret as string);
+    const code = authenticator.generate(admin.mfaSecret);
     const verify = await app.inject({
       method: "POST",
       url: "/auth/mfa/verify",

@@ -1,5 +1,17 @@
 import { z } from "zod";
+import { loadSecretKeyring } from "./lib/field-encryption.js";
 import { VERTICALES, type Vertical } from "./lib/verticales.js";
+
+const webAdminUrlSchema = z
+  .string()
+  .url()
+  .refine((value) => {
+    const url = new URL(value);
+    return (
+      url.protocol === "https:" ||
+      (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+    );
+  }, "WEB_ADMIN_URL debe usar HTTPS o HTTP solo en localhost");
 
 const configSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -15,6 +27,9 @@ const configSchema = z.object({
   JWT_SECRET: z.string().min(32, "JWT_SECRET debe tener al menos 32 caracteres"),
   JWT_REFRESH_SECRET: z.string().min(32, "JWT_REFRESH_SECRET debe tener al menos 32 caracteres"),
   COOKIE_SECRET: z.string().min(32, "COOKIE_SECRET debe tener al menos 32 caracteres"),
+  APP_DATA_ENCRYPTION_KEYS: z.string().optional(),
+  APP_DATA_ENCRYPTION_ACTIVE_KEY_ID: z.string().optional(),
+  APP_DATA_ENCRYPTION_LEGACY_MODE: z.enum(["allow", "strict"]).default("allow"),
   ACCESS_TOKEN_TTL_MIN: z.coerce.number().int().positive().default(15),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(30),
   CORS_ORIGIN: z.string().default("http://localhost:5173"),
@@ -55,6 +70,8 @@ const configSchema = z.object({
   // Base pública del API para armar el link de confirmación de citas que se
   // manda al tutor (anti-no-show). En prod = dominio del API.
   PUBLIC_BASE_URL: z.string().url().default("http://localhost:3000"),
+  // Origen del panel web donde el dueño confirma el correo de su registro.
+  WEB_ADMIN_URL: webAdminUrlSchema.default("https://app.angaes.com"),
   // Giros que atiende esta instalación, separados por coma (p. ej. "retail_mayoreo").
   // Vacío = todos. Lo que no está activo ni se carga en el API ni se ofrece al
   // dar de alta un negocio: así el piloto de Retail no expone módulos de salud.
@@ -89,6 +106,41 @@ const configSchema = z.object({
 });
 
 const configSchemaChecked = configSchema.superRefine((cfg, ctx) => {
+  const hasKeyring = Boolean(cfg.APP_DATA_ENCRYPTION_KEYS && cfg.APP_DATA_ENCRYPTION_ACTIVE_KEY_ID);
+  if (cfg.NODE_ENV === "production" && !hasKeyring) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["APP_DATA_ENCRYPTION_KEYS"],
+      message: "El keyring de cifrado de datos es obligatorio en producción",
+    });
+  }
+  if (cfg.NODE_ENV === "production" && cfg.APP_DATA_ENCRYPTION_LEGACY_MODE !== "strict") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["APP_DATA_ENCRYPTION_LEGACY_MODE"],
+      message: "Después de migrar los secretos legacy, producción debe usar modo strict",
+    });
+  }
+  if (hasKeyring) {
+    try {
+      loadSecretKeyring({
+        APP_DATA_ENCRYPTION_KEYS: cfg.APP_DATA_ENCRYPTION_KEYS,
+        APP_DATA_ENCRYPTION_ACTIVE_KEY_ID: cfg.APP_DATA_ENCRYPTION_ACTIVE_KEY_ID,
+      });
+    } catch (error) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["APP_DATA_ENCRYPTION_KEYS"],
+        message: error instanceof Error ? error.message : "Keyring de cifrado inválido",
+      });
+    }
+  } else if (cfg.APP_DATA_ENCRYPTION_KEYS || cfg.APP_DATA_ENCRYPTION_ACTIVE_KEY_ID) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["APP_DATA_ENCRYPTION_KEYS"],
+      message: "Configura juntos APP_DATA_ENCRYPTION_KEYS y APP_DATA_ENCRYPTION_ACTIVE_KEY_ID",
+    });
+  }
   if (cfg.STRIPE_API_KEY && !cfg.STRIPE_WEBHOOK_SECRET) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,

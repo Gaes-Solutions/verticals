@@ -26,14 +26,27 @@ afterAll(async () => {
 
 it("a fresh store does not claim configuration or sales are complete", async () => {
   const result = await progress();
-  expect(result.conteos).toEqual({ productos: 0, listas: 0, clientesB2b: 0, ventas: 0 });
+  expect(result.conteos).toEqual({
+    productos: 0,
+    productosPublicados: 0,
+    listas: 0,
+    clientesB2b: 0,
+    ventas: 0,
+    inventarios: 0,
+    movimientosInventario: 0,
+    zonasConTarifas: 0,
+  });
   expect(result.pasos).toEqual({
+    seguridad: false,
     datosNegocio: false,
     productos: false,
+    inventario: false,
     listaPrecios: false,
     clientesB2b: false,
     vendedores: false,
     comisiones: false,
+    tienda: false,
+    envios: false,
     primeraVenta: false,
   });
 });

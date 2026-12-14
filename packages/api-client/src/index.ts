@@ -5,6 +5,8 @@ export { createMemoryStorage } from "./storage";
 export type { SecureStorage } from "./storage";
 export {
   loginTenant,
+  logoutTenantMobile,
+  refreshTenantMobileSession,
   verifyTenantMfa,
   loginCliente,
   registrarCliente,

@@ -14,6 +14,12 @@ interface SesionTenant {
   tenant?: { slug: string };
   backupCodes?: string[];
 }
+export interface LoginIdentity {
+  id: string;
+  nombre: string;
+  permissions: string[];
+  tenantSlug: string;
+}
 interface RetoMfa {
   mfaRequired?: boolean;
   mfaSetupRequired?: boolean;
@@ -24,14 +30,14 @@ import { StorageGate, esErrorAlmacenamiento, useStorageRecovery } from "./Storag
 
 type Paso = "password" | "setup" | "verify" | "codes";
 
-export function Login(props: { onLogin: () => void }) {
+export function Login(props: { onLogin: (identity: LoginIdentity) => void }) {
   return (
     <StorageGate>
       <LoginForm {...props} />
     </StorageGate>
   );
 }
-function LoginForm({ onLogin }: { onLogin: () => void }) {
+function LoginForm({ onLogin }: { onLogin: (identity: LoginIdentity) => void }) {
   const slugFijo = tenantDeUbicacion(window.location.hostname, window.location.search);
   const [paso, setPaso] = useState<Paso>("password");
   // Ya no se pide en la pantalla: el servidor resuelve el negocio por el correo.
@@ -74,7 +80,12 @@ function LoginForm({ onLogin }: { onLogin: () => void }) {
     setToken(ses.accessToken);
     setPermisos(ses.user.permissions);
     localStorage.setItem(SLUG_KEY, ses.tenant?.slug ?? tenantSlug);
-    onLogin();
+    onLogin({
+      id: ses.user.id,
+      nombre: ses.user.nombre,
+      permissions: ses.user.permissions,
+      tenantSlug: ses.tenant?.slug ?? tenantSlug,
+    });
   }
 
   async function submitPassword(e?: FormEvent, slugElegido?: string) {

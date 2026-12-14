@@ -1,5 +1,6 @@
 import { PERMISSIONS } from "@gaespos/permissions";
 import type { FastifyPluginAsync } from "fastify";
+import { getRetailAccessScope, scopedRetailWhere } from "../retail-access-scope.js";
 import { z } from "zod";
 import { consultarIntentoDevolucion } from "./attempt-service.js";
 import {
@@ -58,7 +59,8 @@ const devolucionesRoutes: FastifyPluginAsync = async (app) => {
   app.get("/devoluciones", async (req) => {
     req.requirePerm(PERMISSIONS.VENTAS_LEER);
     const q = devolucionListQuerySchema.parse(req.query);
-    const where = buildWhere(q);
+    const scope = await getRetailAccessScope(req);
+    const where = scopedRetailWhere(scope, buildWhere(q), { seller: false });
     const [total, items] = await Promise.all([
       req.tenantPrisma.devolucion.count({ where }),
       req.tenantPrisma.devolucion.findMany({
@@ -80,8 +82,9 @@ const devolucionesRoutes: FastifyPluginAsync = async (app) => {
   app.get("/devoluciones/:id", async (req, reply) => {
     req.requirePerm(PERMISSIONS.VENTAS_LEER);
     const { id } = devolucionIdParamSchema.parse(req.params);
-    const item = await req.tenantPrisma.devolucion.findUnique({
-      where: { id },
+    const scope = await getRetailAccessScope(req);
+    const item = await req.tenantPrisma.devolucion.findFirst({
+      where: scopedRetailWhere(scope, { id }, { seller: false }),
       include: {
         sucursal: { select: { id: true, codigo: true, nombre: true } },
         caja: { select: { id: true, codigo: true } },
@@ -107,6 +110,23 @@ const devolucionesRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.VENTAS_DEVOLVER);
     const { id } = ventaIdParamSchema.parse(req.params);
     const body = devolucionCreateSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    const venta = await req.tenantPrisma.venta.findFirst({
+      where: scopedRetailWhere(scope, { id }, { sellerField: "usuarioId" }),
+      select: { id: true, sucursalId: true },
+    });
+    if (!venta) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Venta no encontrada" });
+    }
+    if (body.cajaId) {
+      const caja = await req.tenantPrisma.caja.findFirst({
+        where: { id: body.cajaId, sucursalId: venta.sucursalId },
+        select: { id: true },
+      });
+      if (!caja) {
+        return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Caja no encontrada para la sucursal de la venta" });
+      }
+    }
 
     if (body.idempotencyKey && body.cfdiEgreso)
       return reply.code(422).send({

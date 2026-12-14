@@ -45,8 +45,8 @@ describe("retail users: least privilege and immediate revocation", () => {
       ["/t/productos", true],
       ["/t/inventario", role !== "contador_interno"],
       ["/t/usuarios", manager],
-      ["/t/roles", manager],
-      ["/t/ecommerce/config", manager],
+      ["/t/roles", role === "dueno"],
+      ["/t/ecommerce/config", role === "dueno"],
       ["/t/reportes/resumen", manager || role === "contador_interno"],
       ["/billing/me", role === "dueno"],
     ];
@@ -139,7 +139,7 @@ describe("retail users: least privilege and immediate revocation", () => {
       url: "/t/pedidos-ecommerce/asignables",
       headers: auth(role),
     });
-    const allowed = ["dueno", "gerente", "vendedor", "almacen"].includes(role);
+    const allowed = ["dueno", "gerente", "almacen"].includes(role);
     expect(workers.statusCode, workers.body).toBe(allowed ? 200 : 403);
     if (allowed) {
       expect(workers.json().length).toBeGreaterThan(0);

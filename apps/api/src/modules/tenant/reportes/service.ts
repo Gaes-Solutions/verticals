@@ -49,6 +49,7 @@ function fechaYmd(d: Date): string {
 export async function getResumenVentas(
   prisma: TenantPrismaClient,
   dias: number,
+  sucursalIds?: string[],
 ): Promise<ResumenVentas> {
   const hasta = new Date();
   const desde = new Date();
@@ -56,7 +57,11 @@ export async function getResumenVentas(
   desde.setHours(0, 0, 0, 0);
 
   const ventas = await prisma.venta.findMany({
-    where: { estado: "cobrada", createdAt: { gte: desde } },
+    where: {
+      estado: "cobrada",
+      createdAt: { gte: desde },
+      ...(sucursalIds ? { sucursalId: { in: sucursalIds } } : {}),
+    },
     select: { total: true, ivaTotal: true, canal: true, createdAt: true },
   });
 
@@ -107,7 +112,7 @@ export async function getResumenVentas(
     tickets: v.tickets,
   }));
 
-  const topProductos = await getTopProductos(prisma, desde);
+  const topProductos = await getTopProductos(prisma, desde, sucursalIds);
 
   return {
     desde: fechaYmd(desde),
@@ -123,10 +128,20 @@ export async function getResumenVentas(
   };
 }
 
-async function getTopProductos(prisma: TenantPrismaClient, desde: Date): Promise<TopProducto[]> {
+async function getTopProductos(
+  prisma: TenantPrismaClient,
+  desde: Date,
+  sucursalIds?: string[],
+): Promise<TopProducto[]> {
   const grupos = await prisma.ventaLinea.groupBy({
     by: ["productoId"],
-    where: { venta: { estado: "cobrada", createdAt: { gte: desde } } },
+    where: {
+      venta: {
+        estado: "cobrada",
+        createdAt: { gte: desde },
+        ...(sucursalIds ? { sucursalId: { in: sucursalIds } } : {}),
+      },
+    },
     _sum: { cantidad: true, totalLinea: true },
     orderBy: { _sum: { totalLinea: "desc" } },
     take: 10,

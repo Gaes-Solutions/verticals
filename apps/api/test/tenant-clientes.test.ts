@@ -183,14 +183,14 @@ describe("CRUD clientes B2C", () => {
     expect(res.statusCode).toBe(200);
   });
 
-  it("cajero NO puede crear cliente (sin clientes.crear, 403)", async () => {
+  it("cajero puede crear cliente para venta rápida", async () => {
     const res = await app.inject({
       method: "POST",
       url: "/t/clientes",
       headers: authCashier(),
       payload: { nombre: "X" },
     });
-    expect(res.statusCode).toBe(403);
+    expect(res.statusCode).toBe(201);
   });
 
   it("PATCH actualiza notas + activa fiado", async () => {

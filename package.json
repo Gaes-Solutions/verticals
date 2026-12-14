@@ -26,6 +26,7 @@
     "db:migrate": "dotenv -e .env -- pnpm --filter @gaespos/db prisma:migrate",
     "db:migrate:deploy": "dotenv -e .env -- pnpm --filter @gaespos/db prisma:migrate:deploy",
     "db:studio": "dotenv -e .env -- pnpm --filter @gaespos/db prisma:studio",
+    "db:crypto-secrets": "dotenv -e .env -- pnpm --filter @gaespos/api crypto:migrate-secrets",
     "db:reset": "dotenv -e .env -- pnpm --filter @gaespos/db prisma:reset",
     "db:seed": "dotenv -e .env -- pnpm --filter @gaespos/db seed:master",
     "gaes-migrate": "dotenv -e .env -- pnpm --filter @gaespos/db migrate",

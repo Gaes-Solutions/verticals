@@ -12,6 +12,7 @@ import {
   marcarHiloLeido,
 } from "../mensajes-pedido/service.js";
 import { notificarCliente, notificarUsuario } from "../notificaciones/service.js";
+import { getRetailAccessScope, userHasScopedBranch, type RetailAccessScope } from "../retail-access-scope.js";
 import {
   DEFAULT_ETIQUETAS,
   ESTADOS_PEDIDO,
@@ -64,6 +65,32 @@ const ESTADO_TIMESTAMP: Record<string, string> = {
   cancelado: "canceladoAt",
 };
 
+function ecommerceOrderWhere(scope: RetailAccessScope, filters: Record<string, unknown> = {}) {
+  if (scope.owner) return filters;
+  // A seller with a custom e-commerce permission still remains limited to their own orders.
+  if (scope.sellerOnly) return { AND: [filters, { asignadoAId: scope.userId }] };
+  if (scope.branchIds.length === 0) return { AND: [filters, { id: "__no_branch_access__" }] };
+  const branches = scope.branchIds;
+  return {
+    AND: [
+      filters,
+      {
+        OR: [
+          { sucursalPickupId: { in: branches } },
+          { ventaGenerada: { sucursalId: { in: branches } } },
+          {
+            AND: [
+              { sucursalPickupId: null },
+              { ventaIdGenerada: null },
+              { asignadoA: { sucursales: { some: { sucursalId: { in: branches } } } } },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
 /** Aviso al comprador en estados clave. Best-effort: nunca rompe la transición. */
 async function notificarTransicion(
   req: FastifyRequest,
@@ -113,13 +140,14 @@ const pedidosEcommerceRoutes: FastifyPluginAsync = async (app) => {
   app.get("/", async (req) => {
     req.requirePerm(PERMISSIONS.ECOMMERCE_PEDIDOS_LEER);
     const q = listQuery.parse(req.query);
+    const scope = await getRetailAccessScope(req);
     const where: Record<string, unknown> = {};
     if (q.statusPedido) where.statusPedido = q.statusPedido;
     if (q.asignadoAId) where.asignadoAId = q.asignadoAId;
     const [total, items, etiquetas] = await Promise.all([
-      req.tenantPrisma.pedidoEcommerce.count({ where }),
+      req.tenantPrisma.pedidoEcommerce.count({ where: ecommerceOrderWhere(scope, where) }),
       req.tenantPrisma.pedidoEcommerce.findMany({
-        where,
+        where: ecommerceOrderWhere(scope, where),
         include: {
           cliente: { select: { id: true, nombre: true } },
           asignadoA: { select: { id: true, nombre: true } },
@@ -142,8 +170,14 @@ const pedidosEcommerceRoutes: FastifyPluginAsync = async (app) => {
   // Fulfillment needs employee names, not access to user administration.
   app.get("/asignables", async (req) => {
     req.requirePerm(PERMISSIONS.ECOMMERCE_PEDIDOS_GESTIONAR);
+    const scope = await getRetailAccessScope(req);
     return req.tenantPrisma.usuario.findMany({
-      where: { isActive: true, email: { not: TIENDA_WEB_EMAIL } },
+      where: {
+        isActive: true,
+        email: { not: TIENDA_WEB_EMAIL },
+        roles: { some: { rol: { codigo: { in: ["dueno", "gerente", "vendedor", "almacen"] } } } },
+        ...(scope.owner ? {} : { sucursales: { some: { sucursalId: { in: scope.branchIds } } } }),
+      },
       select: { id: true, nombre: true },
       orderBy: [{ nombre: "asc" }, { id: "asc" }],
     });
@@ -177,8 +211,10 @@ const pedidosEcommerceRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.ECOMMERCE_PEDIDOS_LEER);
     const { id } = idParam.parse(req.params);
     const [pedido, etiquetas] = await Promise.all([
-      req.tenantPrisma.pedidoEcommerce.findUnique({
-        where: { id },
+      (async () => {
+        const scope = await getRetailAccessScope(req);
+        return req.tenantPrisma.pedidoEcommerce.findFirst({
+        where: ecommerceOrderWhere(scope, { id }),
         include: {
           eventos: { orderBy: { createdAt: "asc" } },
           ventaGenerada: { select: { id: true, folio: true, total: true } },
@@ -187,7 +223,8 @@ const pedidosEcommerceRoutes: FastifyPluginAsync = async (app) => {
           envio: true,
           pickup: true,
         },
-      }),
+      });
+      })(),
       etiquetasDe(req.tenantPrisma),
     ]);
     if (!pedido) {
@@ -203,7 +240,8 @@ const pedidosEcommerceRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.ECOMMERCE_PEDIDOS_GESTIONAR);
     const { id } = idParam.parse(req.params);
     const { usuarioId } = asignarSchema.parse(req.body);
-    const pedido = await req.tenantPrisma.pedidoEcommerce.findUnique({ where: { id } });
+    const scope = await getRetailAccessScope(req);
+    const pedido = await req.tenantPrisma.pedidoEcommerce.findFirst({ where: ecommerceOrderWhere(scope, { id }) });
     if (!pedido) {
       return reply
         .code(404)
@@ -211,11 +249,14 @@ const pedidosEcommerceRoutes: FastifyPluginAsync = async (app) => {
     }
     let nombre: string | null = null;
     if (usuarioId) {
+      if (!scope.owner && !(await userHasScopedBranch(req, scope, usuarioId))) {
+        return reply.code(422).send({ statusCode: 422, error: "Unprocessable", message: "Empleado fuera de tus sucursales" });
+      }
       const u = await req.tenantPrisma.usuario.findUnique({
         where: { id: usuarioId },
-        select: { nombre: true, isActive: true, email: true },
+        select: { nombre: true, isActive: true, email: true, roles: { select: { rol: { select: { codigo: true } } } } },
       });
-      if (!u || !u.isActive || u.email === TIENDA_WEB_EMAIL) {
+      if (!u || !u.isActive || u.email === TIENDA_WEB_EMAIL || !u.roles.some((assignment) => ["dueno", "gerente", "vendedor", "almacen"].includes(assignment.rol.codigo))) {
         return reply
           .code(422)
           .send({ statusCode: 422, error: "Unprocessable", message: "Empleado inválido" });
@@ -257,7 +298,8 @@ const pedidosEcommerceRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.ECOMMERCE_PEDIDOS_GESTIONAR);
     const { id } = idParam.parse(req.params);
     const body = transicionSchema.parse(req.body);
-    const pedido = await req.tenantPrisma.pedidoEcommerce.findUnique({ where: { id } });
+    const scope = await getRetailAccessScope(req);
+    const pedido = await req.tenantPrisma.pedidoEcommerce.findFirst({ where: ecommerceOrderWhere(scope, { id }) });
     if (!pedido) {
       return reply
         .code(404)
@@ -331,9 +373,13 @@ const pedidosEcommerceRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // Hilo de mensajes pedido↔cliente (lado empleado).
-  app.get("/:id/mensajes", async (req) => {
+  app.get("/:id/mensajes", async (req, reply) => {
     req.requirePerm(PERMISSIONS.ECOMMERCE_PEDIDOS_LEER);
     const { id } = idParam.parse(req.params);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.pedidoEcommerce.findFirst({ where: ecommerceOrderWhere(scope, { id }), select: { id: true } }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Pedido no encontrado" });
+    }
     const mensajes = await listarMensajes(req.tenantPrisma, id);
     await marcarHiloLeido(req.tenantPrisma, id, "empleado");
     return mensajes;
@@ -353,7 +399,8 @@ const pedidosEcommerceRoutes: FastifyPluginAsync = async (app) => {
         referencia: z.string().trim().min(1).max(120).optional(),
       })
       .parse(req.body ?? {});
-    const pedido = await req.tenantPrisma.pedidoEcommerce.findUnique({ where: { id } });
+    const scope = await getRetailAccessScope(req);
+    const pedido = await req.tenantPrisma.pedidoEcommerce.findFirst({ where: ecommerceOrderWhere(scope, { id }) });
     if (!pedido) {
       return reply
         .code(404)
@@ -407,6 +454,10 @@ const pedidosEcommerceRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.ECOMMERCE_PEDIDOS_GESTIONAR);
     const { id } = idParam.parse(req.params);
     const { cuerpo } = z.object({ cuerpo: z.string().min(1).max(2000) }).parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.pedidoEcommerce.findFirst({ where: ecommerceOrderWhere(scope, { id }), select: { id: true } }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Pedido no encontrado" });
+    }
     try {
       return await enviarMensajeEmpleado(req.tenantPrisma, req.principal.userId, id, cuerpo);
     } catch (err) {

@@ -135,6 +135,12 @@ import tenantContextPlugin from "./plugins/tenant-context.js";
 
 import { createLogSerializers } from "./observability/log-privacy.js";
 
+declare module "fastify" {
+  interface FastifyInstance {
+    webAdminUrl: string;
+  }
+}
+
 export interface BuildAppOptions {
   fiscalProviderFactory?: FiscalProviderFactory;
   recargaProviderFactory?: RecargaProviderFactory;
@@ -166,6 +172,7 @@ export async function buildApp(
     disableRequestLogging: false,
     trustProxy: config.TRUST_PROXY_PEERS.trim() || false,
   });
+  app.decorate("webAdminUrl", config.WEB_ADMIN_URL);
 
   await app.register(errorHandlerPlugin);
   await app.register(securityPlugin, { config });

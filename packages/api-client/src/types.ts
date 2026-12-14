@@ -12,6 +12,7 @@ export interface StaffUser {
 
 export interface TenantSession {
   accessToken: string;
+  refreshToken?: string;
   user: StaffUser;
   tenant: { slug: string };
 }

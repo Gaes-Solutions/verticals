@@ -164,9 +164,22 @@ export async function listarSolicitudesCliente(
 export async function listarSolicitudesAdmin(
   client: TenantClient,
   estado?: string,
+  sucursalIds?: string[],
 ): Promise<unknown[]> {
   return client.solicitudDevolucion.findMany({
-    where: estado ? { estado: estado as never } : {},
+    where: {
+      ...(estado ? { estado: estado as never } : {}),
+      ...(sucursalIds
+        ? {
+            pedido: {
+              OR: [
+                { ventaGenerada: { sucursalId: { in: sucursalIds } } },
+                { ventaIdGenerada: null, sucursalPickupId: { in: sucursalIds } },
+              ],
+            },
+          }
+        : {}),
+    },
     orderBy: { createdAt: "desc" },
     include: {
       pedido: { select: { folioPublico: true, emailComprador: true } },

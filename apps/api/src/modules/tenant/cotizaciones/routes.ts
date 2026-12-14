@@ -1,5 +1,10 @@
 import { PERMISSIONS, hasPermission } from "@gaespos/permissions";
 import type { FastifyPluginAsync } from "fastify";
+import {
+  getRetailAccessScope,
+  scopedB2bClientWhere,
+  scopedRetailWhere,
+} from "../retail-access-scope.js";
 import { PedidoError, convertirCotizacionAPedido } from "../pedidos/service.js";
 import {
   type CotizacionListQuery,
@@ -52,7 +57,8 @@ const cotizacionesRoutes: FastifyPluginAsync = async (app) => {
   app.get("/", async (req) => {
     req.requirePerm(PERMISSIONS.COTIZACIONES_LEER);
     const q = cotizacionListQuerySchema.parse(req.query);
-    const where = buildWhere(q);
+    const scope = await getRetailAccessScope(req);
+    const where = scopedRetailWhere(scope, buildWhere(q));
     const [total, items] = await Promise.all([
       req.tenantPrisma.cotizacion.count({ where }),
       req.tenantPrisma.cotizacion.findMany({
@@ -74,8 +80,9 @@ const cotizacionesRoutes: FastifyPluginAsync = async (app) => {
   app.get("/:id", async (req, reply) => {
     req.requirePerm(PERMISSIONS.COTIZACIONES_LEER);
     const { id } = cotizacionIdParamSchema.parse(req.params);
-    const item = await req.tenantPrisma.cotizacion.findUnique({
-      where: { id },
+    const scope = await getRetailAccessScope(req);
+    const item = await req.tenantPrisma.cotizacion.findFirst({
+      where: scopedRetailWhere(scope, { id }),
       include: {
         sucursal: { select: { id: true, codigo: true, nombre: true } },
         clienteB2b: true,
@@ -95,6 +102,21 @@ const cotizacionesRoutes: FastifyPluginAsync = async (app) => {
   app.post("/", async (req, reply) => {
     req.requirePerm(PERMISSIONS.VENTAS_COTIZAR);
     const body = cotizacionCreateSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    const branch = await req.tenantPrisma.sucursal.findFirst({
+      where: scopedRetailWhere(scope, { id: body.sucursalId }, { branchField: "id", seller: false }),
+      select: { id: true },
+    });
+    if (!branch) {
+      return reply.code(403).send({ statusCode: 403, error: "Forbidden", message: "No tienes acceso a esta sucursal" });
+    }
+    const cliente = await req.tenantPrisma.clienteB2b.findFirst({
+      where: scopedB2bClientWhere(scope, { id: body.clienteB2bId }),
+      select: { id: true },
+    });
+    if (!cliente) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Cliente B2B no encontrado" });
+    }
     const permiteDescuentoAlto = hasPermission(
       req.principal,
       PERMISSIONS.VENTAS_APLICAR_DESCUENTO_ALTO,
@@ -129,6 +151,10 @@ const cotizacionesRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.COTIZACIONES_ENVIAR);
     const { id } = cotizacionIdParamSchema.parse(req.params);
     const body = cotizacionEnviarSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.cotizacion.findFirst({ where: scopedRetailWhere(scope, { id }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Cotización no encontrada" });
+    }
     try {
       const result = await enviarCotizacion(req.tenantPrisma, id, {
         canal: body.canal,
@@ -145,6 +171,10 @@ const cotizacionesRoutes: FastifyPluginAsync = async (app) => {
   app.post("/:id/aceptar", async (req, reply) => {
     req.requirePerm(PERMISSIONS.COTIZACIONES_GESTIONAR_ESTADO);
     const { id } = cotizacionIdParamSchema.parse(req.params);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.cotizacion.findFirst({ where: scopedRetailWhere(scope, { id }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Cotización no encontrada" });
+    }
     try {
       const result = await aceptarCotizacion(req.tenantPrisma, id);
       return reply.code(200).send(result);
@@ -159,6 +189,10 @@ const cotizacionesRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.COTIZACIONES_GESTIONAR_ESTADO);
     const { id } = cotizacionIdParamSchema.parse(req.params);
     const body = cotizacionRechazarSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.cotizacion.findFirst({ where: scopedRetailWhere(scope, { id }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Cotización no encontrada" });
+    }
     try {
       const result = await rechazarCotizacion(req.tenantPrisma, id, body.motivo);
       return reply.code(200).send(result);
@@ -173,6 +207,10 @@ const cotizacionesRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.PEDIDOS_CREAR);
     const { id } = cotizacionIdParamSchema.parse(req.params);
     const body = cotizacionConvertirSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.cotizacion.findFirst({ where: scopedRetailWhere(scope, { id }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Cotización no encontrada" });
+    }
     try {
       const result = await convertirCotizacionAPedido(req.tenantPrisma, req.principal.userId, id, {
         ...(body.ordenCompraCliente ? { ordenCompraCliente: body.ordenCompraCliente } : {}),

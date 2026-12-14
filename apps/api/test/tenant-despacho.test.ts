@@ -260,11 +260,21 @@ describe("CFDIs recibidos: upload + auto-categorización IA", () => {
     expect(res.statusCode).toBe(500);
   });
 
-  it("cancelar CFDI marca estado=cancelado", async () => {
-    const res = await app.inject({
+  it("contador NO puede cancelar CFDI recibido", async () => {
+    const denied = await app.inject({
       method: "POST",
       url: `/t/cfdis-recibidos/${cfdiCombustibleId}/cancelar`,
       headers: auth(contadorToken),
+      payload: { motivo: "no autorizado" },
+    });
+    expect(denied.statusCode).toBe(403);
+  });
+
+  it("dueño cancela CFDI y marca estado=cancelado", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: `/t/cfdis-recibidos/${cfdiCombustibleId}/cancelar`,
+      headers: auth(ownerToken),
       payload: { motivo: "Solicitado por proveedor" },
     });
     expect(res.statusCode).toBe(204);
@@ -280,7 +290,7 @@ describe("CFDIs recibidos: upload + auto-categorización IA", () => {
     const res = await app.inject({
       method: "POST",
       url: `/t/cfdis-recibidos/${cfdiCombustibleId}/cancelar`,
-      headers: auth(contadorToken),
+      headers: auth(ownerToken),
       payload: { motivo: "duplicado" },
     });
     expect(res.statusCode).toBe(409);
@@ -339,11 +349,21 @@ describe("Órdenes de compra", () => {
     expect(res.statusCode).toBe(403);
   });
 
-  it("contador autoriza OC → enviada", async () => {
-    const res = await app.inject({
+  it("contador NO puede autorizar OC", async () => {
+    const denied = await app.inject({
       method: "POST",
       url: `/t/ordenes-compra/${ocId}/autorizar`,
       headers: auth(contadorToken),
+      payload: {},
+    });
+    expect(denied.statusCode).toBe(403);
+  });
+
+  it("dueño autoriza OC → enviada", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: `/t/ordenes-compra/${ocId}/autorizar`,
+      headers: auth(ownerToken),
       payload: {},
     });
     expect(res.statusCode).toBe(204);
@@ -432,7 +452,7 @@ describe("Órdenes de compra", () => {
     const res = await app.inject({
       method: "POST",
       url: `/t/ordenes-compra/${ocId}/cancelar`,
-      headers: auth(contadorToken),
+      headers: auth(ownerToken),
       payload: { motivo: "test" },
     });
     expect(res.statusCode).toBe(409);

@@ -6,7 +6,17 @@ import { useState } from "react";
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 
 export default function Login() {
-  const { status, error, login, submitMfa, restore, logout } = useAuth();
+  const {
+    status,
+    error,
+    biometriaActiva,
+    biometriaDisponible,
+    login,
+    loginWithBiometrics,
+    submitMfa,
+    restore,
+    logout,
+  } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -99,6 +109,15 @@ export default function Login() {
                 busy={busy}
                 onPress={() => run(() => login(email.trim(), password))}
               />
+              {biometriaActiva && biometriaDisponible ? (
+                <Button
+                  label="Entrar con huella / Face ID"
+                  icon="finger-print"
+                  variant="outline"
+                  busy={busy}
+                  onPress={() => run(loginWithBiometrics)}
+                />
+              ) : null}
             </>
           )}
           {error ? (

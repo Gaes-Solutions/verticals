@@ -14,6 +14,12 @@ export const tenantLoginBodySchema = z.object({
   email: z.string().email().toLowerCase(),
   password: z.string().min(1),
   sucursalId: z.string().min(1).optional(),
+  clientType: z.enum(["web", "mobile"]).optional(),
+});
+
+export const tenantRefreshBodySchema = z.object({
+  tenantSlug: slugSchema,
+  refreshToken: z.string().min(32).max(256),
 });
 
 export type TenantLoginBody = z.infer<typeof tenantLoginBodySchema>;

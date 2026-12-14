@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { getTenantClient } from "@gaespos/db";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildTestApp, createTenantUser, createTestTenant, loginTenantUser } from "./helpers.js";
 
@@ -11,17 +12,37 @@ const ALMACEN_EMAIL = "almacen-qt@test.local";
 const ALMACEN_PASSWORD = "ChangeMe!2026";
 const CASHIER_EMAIL = "cajero-qt@test.local";
 const CASHIER_PASSWORD = "ChangeMe!2026";
+const OTHER_VENDOR_EMAIL = "vendedor-otro-qt@test.local";
+const MANAGER_EMAIL = "gerente-qt@test.local";
 
 let app: FastifyInstance;
 let ownerToken: string;
 let vendedorToken: string;
 let almacenToken: string;
 let cashierToken: string;
+let otherVendorToken: string;
+let managerToken: string;
+let ownerUserId: string;
+let vendorUserId: string;
+let otherVendorUserId: string;
 let sucursalId: string;
+let otraSucursalId: string;
 let cajaId: string;
 let varianteId: string;
 let clienteB2bSinAprobacion: string;
 let clienteB2bConAprobacion: string;
+let foreignQuoteId: string;
+let foreignPedidoId: string;
+let foreignVentaId: string;
+let foreignCfdiId: string;
+let foreignOcId: string;
+let foreignCajaId: string;
+let foreignOnlineRefundId: string;
+let foreignDevolucionId: string;
+let foreignCorteId: string;
+let foreignBranchB2bId: string;
+let foreignBranchB2cId: string;
+let otherBranchSellerUserId: string;
 
 function authOwner() {
   return { authorization: `Bearer ${ownerToken}` };
@@ -35,40 +56,73 @@ function authAlmacen() {
 function authCashier() {
   return { authorization: `Bearer ${cashierToken}` };
 }
+function authOtherVendor() {
+  return { authorization: `Bearer ${otherVendorToken}` };
+}
+function authManager() {
+  return { authorization: `Bearer ${managerToken}` };
+}
 
 beforeAll(async () => {
   app = await buildTestApp();
   await createTestTenant(TENANT_SLUG, "Tenant Quotes");
-  await createTenantUser(TENANT_SLUG, {
+  const owner = await createTenantUser(TENANT_SLUG, {
     email: OWNER_EMAIL,
     password: OWNER_PASSWORD,
     rolCodigo: "dueno",
     nombre: "Owner QT",
   });
-  await createTenantUser(TENANT_SLUG, {
+  const vendor = await createTenantUser(TENANT_SLUG, {
     email: VENDOR_EMAIL,
     password: VENDOR_PASSWORD,
     rolCodigo: "vendedor",
     nombre: "Vendedor QT",
   });
-  await createTenantUser(TENANT_SLUG, {
+  const almacen = await createTenantUser(TENANT_SLUG, {
     email: ALMACEN_EMAIL,
     password: ALMACEN_PASSWORD,
     rolCodigo: "almacen",
     nombre: "Almacen QT",
   });
-  await createTenantUser(TENANT_SLUG, {
+  const cashier = await createTenantUser(TENANT_SLUG, {
     email: CASHIER_EMAIL,
     password: CASHIER_PASSWORD,
     rolCodigo: "cajero",
     nombre: "Cajero QT",
   });
+  const otherVendor = await createTenantUser(TENANT_SLUG, {
+    email: OTHER_VENDOR_EMAIL,
+    password: VENDOR_PASSWORD,
+    rolCodigo: "vendedor",
+    nombre: "Otro vendedor QT",
+  });
+  const manager = await createTenantUser(TENANT_SLUG, {
+    email: MANAGER_EMAIL,
+    password: OWNER_PASSWORD,
+    rolCodigo: "gerente",
+    nombre: "Gerente QT",
+  });
+  const otherBranchSeller = await createTenantUser(TENANT_SLUG, {
+    email: "vendedor-sucursal-otra-qt@test.local",
+    password: VENDOR_PASSWORD,
+    rolCodigo: "vendedor",
+    nombre: "Vendedor sucursal B",
+  });
+  otherBranchSellerUserId = otherBranchSeller.id;
+  ownerUserId = owner.id;
+  vendorUserId = vendor.id;
+  otherVendorUserId = otherVendor.id;
   ownerToken = (await loginTenantUser(app, TENANT_SLUG, OWNER_EMAIL, OWNER_PASSWORD)).accessToken;
   vendedorToken = (await loginTenantUser(app, TENANT_SLUG, VENDOR_EMAIL, VENDOR_PASSWORD))
     .accessToken;
   almacenToken = (await loginTenantUser(app, TENANT_SLUG, ALMACEN_EMAIL, ALMACEN_PASSWORD))
     .accessToken;
   cashierToken = (await loginTenantUser(app, TENANT_SLUG, CASHIER_EMAIL, CASHIER_PASSWORD))
+    .accessToken;
+  otherVendorToken = (
+    await loginTenantUser(app, TENANT_SLUG, OTHER_VENDOR_EMAIL, VENDOR_PASSWORD)
+  ).accessToken;
+  managerToken = (await loginTenantUser(app, TENANT_SLUG, MANAGER_EMAIL, OWNER_PASSWORD))
     .accessToken;
 
   const sucs = await app.inject({ method: "GET", url: "/t/sucursales", headers: authOwner() });
@@ -77,6 +131,27 @@ beforeAll(async () => {
   );
   if (!suc) throw new Error("seed sucursal");
   sucursalId = suc.id;
+  const db = getTenantClient(TENANT_SLUG);
+  await db.usuarioSucursal.createMany({
+    data: [vendor.id, almacen.id, cashier.id, otherVendor.id, manager.id].map((usuarioId) => ({
+      usuarioId,
+      sucursalId,
+      isPrimary: true,
+    })),
+    skipDuplicates: true,
+  });
+  const branch2 = await app.inject({
+    method: "POST",
+    url: "/t/sucursales",
+    headers: authOwner(),
+    payload: { codigo: "SUC-QT-OTRA", nombre: "Sucursal fuera de alcance" },
+  });
+  if (branch2.statusCode !== 201) throw new Error(`crear sucursal de alcance: ${branch2.body}`);
+  otraSucursalId = branch2.json().id;
+  await db.usuarioSucursal.deleteMany({ where: { usuarioId: otherBranchSeller.id } });
+  await db.usuarioSucursal.create({
+    data: { usuarioId: otherBranchSeller.id, sucursalId: otraSucursalId, isPrimary: true },
+  });
   const cajas = await app.inject({ method: "GET", url: "/t/cajas", headers: authOwner() });
   const caja = (cajas.json() as Array<{ id: string; codigo: string }>).find(
     (c) => c.codigo === "CAJA-1",
@@ -99,6 +174,14 @@ beforeAll(async () => {
   const v = (prod.json() as { variantes: Array<{ id: string }> }).variantes[0];
   if (!v) throw new Error("variante");
   varianteId = v.id;
+  await db.inventarioSucursal.create({
+    data: {
+      varianteId,
+      sucursalId: otraSucursalId,
+      stockActual: "5",
+      stockReservado: "0",
+    },
+  });
 
   await app.inject({
     method: "POST",
@@ -132,6 +215,167 @@ beforeAll(async () => {
     },
   });
   clienteB2bConAprobacion = c2.json().id;
+
+  await db.clienteB2bVendedorAsignado.createMany({
+    data: [
+      { clienteB2bId: clienteB2bSinAprobacion, usuarioId: vendorUserId, tipo: "principal" },
+      { clienteB2bId: clienteB2bConAprobacion, usuarioId: otherVendorUserId, tipo: "principal" },
+    ],
+  });
+  const foreignBranchB2b = await db.clienteB2b.create({
+    data: {
+      razonSocial: "Cliente exclusivo sucursal B",
+      rfc: "FBR900101AAA",
+      regimenFiscalSat: "601",
+    },
+  });
+  foreignBranchB2bId = foreignBranchB2b.id;
+  await db.clienteB2bVendedorAsignado.create({
+    data: {
+      clienteB2bId: foreignBranchB2b.id,
+      usuarioId: otherBranchSeller.id,
+      tipo: "principal",
+    },
+  });
+  const foreignBranchB2c = await db.cliente.create({
+    data: { nombre: "Cliente B2C exclusivo sucursal B", vendedorAsignadoId: otherBranchSeller.id },
+  });
+  foreignBranchB2cId = foreignBranchB2c.id;
+  const foreignQuote = await db.cotizacion.create({
+    data: {
+      folio: "QT-FOREIGN-BRANCH",
+      sucursalId: otraSucursalId,
+      clienteB2bId: clienteB2bSinAprobacion,
+      vendedorId: ownerUserId,
+      fechaVencimiento: new Date(Date.now() + 86_400_000),
+    },
+  });
+  foreignQuoteId = foreignQuote.id;
+  const foreignPedido = await db.pedido.create({
+    data: {
+      folio: "PD-FOREIGN-BRANCH",
+      sucursalId: otraSucursalId,
+      clienteB2bId: clienteB2bSinAprobacion,
+      vendedorId: ownerUserId,
+    },
+  });
+  foreignPedidoId = foreignPedido.id;
+  const foreignOc = await db.ordenCompra.create({
+    data: {
+      folio: "OC-FOREIGN-BRANCH",
+      sucursalId: otraSucursalId,
+      proveedorRfc: "XEXX010101000",
+      proveedorRazonSocial: "Proveedor sintético",
+      creadoPorUsuarioId: ownerUserId,
+    },
+  });
+  foreignOcId = foreignOc.id;
+  const foreignCaja = await db.caja.create({
+    data: {
+      sucursalId: otraSucursalId,
+      codigo: "CAJA-FOREIGN",
+      nombre: "Caja sucursal fuera de alcance",
+    },
+  });
+  foreignCajaId = foreignCaja.id;
+  const foreignApertura = await db.cajaApertura.create({
+    data: {
+      cajaId: foreignCaja.id,
+      sucursalId: otraSucursalId,
+      usuarioId: ownerUserId,
+      montoInicial: "0",
+    },
+  });
+  const foreignCorte = await db.corte.create({
+    data: {
+      aperturaId: foreignApertura.id,
+      tipo: "X",
+      numero: 1,
+      desdeAt: new Date(),
+      hastaAt: new Date(),
+      ventasCount: 0,
+      ventasTotal: "0",
+      efectivoEsperado: "0",
+      efectivoContado: "0",
+      diferencia: "0",
+      desglosePorMetodo: {},
+      desgloseMovimientos: {},
+      denominaciones: {},
+      usuarioId: ownerUserId,
+    },
+  });
+  foreignCorteId = foreignCorte.id;
+  const foreignVenta = await db.venta.create({
+    data: {
+      folio: "VTA-FOREIGN-BRANCH",
+      sucursalId: otraSucursalId,
+      usuarioId: ownerUserId,
+      estado: "cobrada",
+      subtotal: "98765",
+      total: "98765",
+      totalCobrado: "98765",
+      cobradaAt: new Date(),
+    },
+  });
+  foreignVentaId = foreignVenta.id;
+  const foreignDevolucion = await db.devolucion.create({
+    data: {
+      folio: "DEV-FOREIGN-BRANCH",
+      sucursalId: otraSucursalId,
+      usuarioId: ownerUserId,
+      ventaId: foreignVenta.id,
+      tipo: "parcial",
+      motivo: "defectuoso",
+      subtotalDevuelto: "10",
+      totalDevuelto: "10",
+      metodoReembolso: "efectivo",
+    },
+  });
+  foreignDevolucionId = foreignDevolucion.id;
+  const foreignOnlineOrder = await db.pedidoEcommerce.create({
+    data: {
+      folioPublico: "SCOPE-ONLINE-FOREIGN",
+      clienteId: foreignBranchB2cId,
+      emailComprador: "scope-b@example.invalid",
+      subtotal: "10",
+      total: "10",
+      metodoEnvio: "paqueteria",
+      statusPedido: "entregado",
+      ventaIdGenerada: foreignVenta.id,
+    },
+  });
+  const foreignOnlineRefund = await db.solicitudDevolucion.create({
+    data: {
+      folio: "SD-SCOPE-FOREIGN",
+      pedidoEcommerceId: foreignOnlineOrder.id,
+      clienteId: foreignBranchB2cId,
+      motivo: "defectuoso",
+      items: [{ varianteId, cantidad: 1 }],
+    },
+  });
+  foreignOnlineRefundId = foreignOnlineRefund.id;
+  const foreignCfdi = await db.cfdi.create({
+    data: {
+      ventaId: foreignVenta.id,
+      serie: "SCOPE",
+      folio: "001",
+      formaPago: "01",
+      usoCfdi: "G03",
+      rfcEmisor: "AAA010101AAA",
+      razonSocialEmisor: "Emisor sintético",
+      regimenFiscalEmisor: "601",
+      lugarExpedicion: "06000",
+      rfcReceptor: "BBB010101BBB",
+      razonSocialReceptor: "Receptor sintético",
+      codigoPostalReceptor: "06000",
+      regimenFiscalReceptor: "601",
+      subtotal: "98765",
+      total: "98765",
+      emitidoPorId: ownerUserId,
+      estado: "vigente",
+    },
+  });
+  foreignCfdiId = foreignCfdi.id;
 
   await app.inject({
     method: "POST",
@@ -304,7 +548,7 @@ describe("aprobación interna B2B", () => {
     const ped = await app.inject({
       method: "POST",
       url: "/t/pedidos",
-      headers: authVendor(),
+      headers: authOtherVendor(),
       payload: {
         sucursalId,
         clienteB2bId: clienteB2bConAprobacion,
@@ -326,7 +570,7 @@ describe("aprobación interna B2B", () => {
     const ped = await app.inject({
       method: "POST",
       url: "/t/pedidos",
-      headers: authVendor(),
+      headers: authOtherVendor(),
       payload: {
         sucursalId,
         clienteB2bId: clienteB2bConAprobacion,
@@ -346,7 +590,7 @@ describe("aprobación interna B2B", () => {
     const ped = await app.inject({
       method: "POST",
       url: "/t/pedidos",
-      headers: authVendor(),
+      headers: authOtherVendor(),
       payload: {
         sucursalId,
         clienteB2bId: clienteB2bConAprobacion,
@@ -375,7 +619,7 @@ describe("aprobación interna B2B", () => {
     const ped = await app.inject({
       method: "POST",
       url: "/t/pedidos",
-      headers: authVendor(),
+      headers: authOtherVendor(),
       payload: {
         sucursalId,
         clienteB2bId: clienteB2bConAprobacion,
@@ -397,7 +641,7 @@ describe("aprobación interna B2B", () => {
     const ped = await app.inject({
       method: "POST",
       url: "/t/pedidos",
-      headers: authVendor(),
+      headers: authOtherVendor(),
       payload: {
         sucursalId,
         clienteB2bId: clienteB2bConAprobacion,
@@ -681,5 +925,541 @@ describe("convertir venta a crédito B2B usa la línea de crédito", () => {
       headers: authOwner(),
     });
     expect(Number(lineaInfoAfter.json().saldoCxcAbiertas)).toBe(saldoBefore + 500);
+  });
+});
+
+describe("aislamiento de sucursal y vendedor", () => {
+  it("el vendedor solo ve y modifica sus clientes y cotizaciones asignadas", async () => {
+    const cliente = await app.inject({
+      method: "POST",
+      url: "/t/clientes",
+      headers: authVendor(),
+      payload: { nombre: "Cliente privado del vendedor A" },
+    });
+    expect(cliente.statusCode, cliente.body).toBe(201);
+    const clienteId = cliente.json().id as string;
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/clientes/${clienteId}`,
+          headers: authOtherVendor(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/clientes/${clienteId}`,
+          headers: authOwner(),
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/ventas/${foreignVentaId}/ticket`,
+          headers: authManager(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/cortes/${foreignCorteId}/ticket`,
+          headers: authManager(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/devoluciones/${foreignDevolucionId}`,
+          headers: authManager(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/devoluciones/${foreignDevolucionId}`,
+          headers: authOwner(),
+        })
+      ).statusCode,
+    ).toBe(200);
+    const devolucionesDeSucursalB = await app.inject({
+      method: "GET",
+      url: `/t/devoluciones?sucursalId=${otraSucursalId}`,
+      headers: authManager(),
+    });
+    expect(devolucionesDeSucursalB.statusCode).toBe(200);
+    expect(devolucionesDeSucursalB.json().total).toBe(0);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/t/ventas/${foreignVentaId}/devolver`,
+          headers: authManager(),
+          payload: {
+            motivo: "defectuoso",
+            metodoReembolso: "efectivo",
+            lineas: [{ ventaLineaId: "irrelevante", cantidadDevuelta: "1" }],
+          },
+        })
+      ).statusCode,
+    ).toBe(404);
+
+    const onlineRequestsManager = await app.inject({
+      method: "GET",
+      url: "/t/devoluciones-online?estado=solicitada",
+      headers: authManager(),
+    });
+    expect(onlineRequestsManager.statusCode).toBe(200);
+    expect(onlineRequestsManager.json().some((r: { id: string }) => r.id === foreignOnlineRefundId)).toBe(false);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/t/devoluciones-online/${foreignOnlineRefundId}/rechazar`,
+          headers: authManager(),
+          payload: { motivo: "No aplica" },
+        })
+      ).statusCode,
+    ).toBe(404);
+    const onlineRequestsOwner = await app.inject({
+      method: "GET",
+      url: "/t/devoluciones-online?estado=solicitada",
+      headers: authOwner(),
+    });
+    expect(onlineRequestsOwner.json().some((r: { id: string }) => r.id === foreignOnlineRefundId)).toBe(true);
+
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/clientes-b2b/${clienteB2bSinAprobacion}`,
+          headers: authOtherVendor(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/clientes-b2b/${clienteB2bConAprobacion}`,
+          headers: authOtherVendor(),
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const quote = await app.inject({
+      method: "POST",
+      url: "/t/cotizaciones",
+      headers: authVendor(),
+      payload: {
+        sucursalId,
+        clienteB2bId: clienteB2bSinAprobacion,
+        lineas: [{ varianteId, cantidad: "1" }],
+      },
+    });
+    expect(quote.statusCode, quote.body).toBe(201);
+    const quoteId = quote.json().cotizacionId as string;
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/cotizaciones/${quoteId}`,
+          headers: authOtherVendor(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/t/cotizaciones/${quoteId}/enviar`,
+          headers: authOtherVendor(),
+          payload: { canal: "descarga" },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/cotizaciones/${quoteId}`,
+          headers: authManager(),
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const order = await app.inject({
+      method: "POST",
+      url: "/t/pedidos",
+      headers: authVendor(),
+      payload: {
+        sucursalId,
+        clienteB2bId: clienteB2bSinAprobacion,
+        lineas: [{ varianteId, cantidad: "1" }],
+      },
+    });
+    expect(order.statusCode, order.body).toBe(201);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/pedidos/${order.json().pedidoId}`,
+          headers: authOtherVendor(),
+        })
+      ).statusCode,
+    ).toBe(404);
+  });
+
+  it("el gerente queda limitado a sus sucursales y el dueño conserva acceso global", async () => {
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/t/usuarios/${otherBranchSellerUserId}/sucursales`,
+          headers: authManager(),
+          payload: { sucursalId: otraSucursalId, isPrimary: true },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/clientes-b2b/${foreignBranchB2bId}`,
+          headers: authManager(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/clientes-b2b/${foreignBranchB2bId}`,
+          headers: authOwner(),
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/clientes/${foreignBranchB2cId}`,
+          headers: authManager(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/clientes/${foreignBranchB2cId}`,
+          headers: authOwner(),
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const scopedStock = await app.inject({
+      method: "GET",
+      url: `/t/inventario/${varianteId}/${otraSucursalId}`,
+      headers: authManager(),
+    });
+    expect(scopedStock.statusCode).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/inventario/${varianteId}/${otraSucursalId}`,
+          headers: authOwner(),
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const transferAcrossBranches = await app.inject({
+      method: "POST",
+      url: "/t/inventario/transferencias",
+      headers: authManager(),
+      payload: {
+        varianteId,
+        sucursalOrigenId: sucursalId,
+        sucursalDestinoId: otraSucursalId,
+        cantidad: "1",
+      },
+    });
+    expect(transferAcrossBranches.statusCode).toBe(403);
+    const sameBranchTransfer = await app.inject({
+      method: "POST",
+      url: "/t/inventario/transferencias",
+      headers: authManager(),
+      payload: {
+        varianteId,
+        sucursalOrigenId: sucursalId,
+        sucursalDestinoId: sucursalId,
+        cantidad: "1",
+      },
+    });
+    expect(sameBranchTransfer.statusCode).toBe(400);
+
+    const requestedForeignBranch = await app.inject({
+      method: "GET",
+      url: `/t/cotizaciones?sucursalId=${otraSucursalId}`,
+      headers: authManager(),
+    });
+    expect(requestedForeignBranch.statusCode).toBe(200);
+    expect(requestedForeignBranch.json().total).toBe(0);
+
+    const managerQuote = await app.inject({
+      method: "GET",
+      url: `/t/cotizaciones/${foreignQuoteId}`,
+      headers: authManager(),
+    });
+    expect(managerQuote.statusCode).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/cotizaciones/${foreignQuoteId}`,
+          headers: authOwner(),
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const managerSales = await app.inject({
+      method: "GET",
+      url: `/t/ventas?sucursalId=${otraSucursalId}`,
+      headers: authManager(),
+    });
+    expect(managerSales.statusCode).toBe(200);
+    expect(managerSales.json().total).toBe(0);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/ventas/${foreignVentaId}`,
+          headers: authManager(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/ventas/${foreignVentaId}`,
+          headers: authOwner(),
+        })
+      ).statusCode,
+    ).toBe(200);
+    const managerReport = await app.inject({
+      method: "GET",
+      url: "/t/reportes/resumen?dias=30",
+      headers: authManager(),
+    });
+    const ownerReport = await app.inject({
+      method: "GET",
+      url: "/t/reportes/resumen?dias=30",
+      headers: authOwner(),
+    });
+    expect(managerReport.statusCode).toBe(200);
+    expect(ownerReport.statusCode).toBe(200);
+    expect(ownerReport.json().totalPeriodo - managerReport.json().totalPeriodo).toBe(98765);
+
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/cfdis/${foreignCfdiId}`,
+          headers: authManager(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/cfdis/${foreignCfdiId}`,
+          headers: authOwner(),
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/cajas/${foreignCajaId}`,
+          headers: authManager(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/cajas/${foreignCajaId}`,
+          headers: authOwner(),
+        })
+      ).statusCode,
+    ).toBe(200);
+    const purchaseReadRole = await app.inject({
+      method: "POST",
+      url: "/t/roles",
+      headers: authOwner(),
+      payload: { codigo: "qa-manager-oc-read", nombre: "QA manager OC read", permisos: ["compras_oc.leer"] },
+    });
+    expect(purchaseReadRole.statusCode).toBe(201);
+    const managerUser = await getTenantClient(TENANT_SLUG).usuario.findUniqueOrThrow({
+      where: { email: MANAGER_EMAIL },
+    });
+    await getTenantClient(TENANT_SLUG).usuarioRol.create({
+      data: { usuarioId: managerUser.id, rolId: purchaseReadRole.json().id as string },
+    });
+    const managerPurchaseOrders = await app.inject({
+      method: "GET",
+      url: `/t/ordenes-compra?sucursalId=${otraSucursalId}`,
+      headers: authManager(),
+    });
+    expect(managerPurchaseOrders.statusCode).toBe(200);
+    expect(managerPurchaseOrders.json()).toHaveLength(0);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/ordenes-compra/${foreignOcId}`,
+          headers: authManager(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/ordenes-compra/${foreignOcId}`,
+          headers: authOwner(),
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const createForeignOrder = await app.inject({
+      method: "POST",
+      url: "/t/pedidos",
+      headers: authManager(),
+      payload: {
+        sucursalId: otraSucursalId,
+        clienteB2bId: clienteB2bSinAprobacion,
+        lineas: [{ varianteId, cantidad: "1" }],
+      },
+    });
+    expect(createForeignOrder.statusCode).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/pedidos/${foreignPedidoId}`,
+          headers: authManager(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/t/pedidos/${foreignPedidoId}/preparar`,
+          headers: authManager(),
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/t/pedidos/${foreignPedidoId}`,
+          headers: authOwner(),
+        })
+      ).statusCode,
+    ).toBe(200);
+  });
+
+  it("limita todas las mutaciones de usuarios al alcance del gerente y conserva el del dueño", async () => {
+    const permissions = [
+      "usuarios.actualizar",
+      "usuarios.archivar",
+      "usuarios.asignar_rol",
+      "usuarios.reset_password",
+    ];
+    const extraRole = await app.inject({
+      method: "POST",
+      url: "/t/roles",
+      headers: authOwner(),
+      payload: { codigo: "qa-manager-user-scope", nombre: "QA scope users", permisos: permissions },
+    });
+    expect(extraRole.statusCode, extraRole.body).toBe(201);
+    const roleId = extraRole.json().id as string;
+    const manager = await getTenantClient(TENANT_SLUG).usuario.findUniqueOrThrow({
+      where: { email: MANAGER_EMAIL },
+    });
+    await getTenantClient(TENANT_SLUG).usuarioRol.create({ data: { usuarioId: manager.id, rolId: roleId } });
+
+    const targetId = otherBranchSellerUserId;
+    const managerHeaders = authManager();
+    const outsideMutations = await Promise.all([
+      app.inject({ method: "PATCH", url: `/t/usuarios/${targetId}`, headers: managerHeaders, payload: { nombre: "Alterado fuera de alcance" } }),
+      app.inject({ method: "DELETE", url: `/t/usuarios/${targetId}`, headers: managerHeaders }),
+      app.inject({ method: "POST", url: `/t/usuarios/${targetId}/roles`, headers: managerHeaders, payload: { rolId: roleId } }),
+      app.inject({ method: "DELETE", url: `/t/usuarios/${targetId}/roles/${roleId}`, headers: managerHeaders }),
+      app.inject({ method: "POST", url: `/t/usuarios/${targetId}/reset-password`, headers: managerHeaders, payload: { newPassword: "OutOfScope!2026" } }),
+      app.inject({ method: "POST", url: `/t/usuarios/${targetId}/sucursales`, headers: managerHeaders, payload: { sucursalId, isPrimary: true } }),
+    ]);
+    expect(outsideMutations.map((response) => response.statusCode)).toEqual([404, 404, 404, 404, 404, 404]);
+    const unchangedTarget = await getTenantClient(TENANT_SLUG).usuario.findUniqueOrThrow({
+      where: { id: targetId },
+      include: { sucursales: true, roles: true },
+    });
+    expect(unchangedTarget.nombre).toBe("Vendedor sucursal B");
+    expect(unchangedTarget.isActive).toBe(true);
+    expect(unchangedTarget.sucursales.map((branch) => branch.sucursalId)).toEqual([otraSucursalId]);
+    expect(unchangedTarget.roles.some((assigned) => assigned.rolId === roleId)).toBe(false);
+
+    const ownerUpdate = await app.inject({
+      method: "PATCH",
+      url: `/t/usuarios/${targetId}`,
+      headers: authOwner(),
+      payload: { nombre: "Vendedor sucursal B" },
+    });
+    expect(ownerUpdate.statusCode, ownerUpdate.body).toBe(200);
+    const ownerGrant = await app.inject({
+      method: "POST",
+      url: `/t/usuarios/${targetId}/roles`,
+      headers: authOwner(),
+      payload: { rolId: roleId },
+    });
+    expect(ownerGrant.statusCode).toBe(204);
+    const ownerRevoke = await app.inject({
+      method: "DELETE",
+      url: `/t/usuarios/${targetId}/roles/${roleId}`,
+      headers: authOwner(),
+    });
+    expect(ownerRevoke.statusCode).toBe(204);
+    const ownerReset = await app.inject({
+      method: "POST",
+      url: `/t/usuarios/${targetId}/reset-password`,
+      headers: authOwner(),
+      payload: { newPassword: "OwnerReset!2026" },
+    });
+    expect(ownerReset.statusCode).toBe(204);
+    const ownerArchive = await app.inject({
+      method: "DELETE",
+      url: `/t/usuarios/${targetId}`,
+      headers: authOwner(),
+    });
+    expect(ownerArchive.statusCode).toBe(200);
   });
 });

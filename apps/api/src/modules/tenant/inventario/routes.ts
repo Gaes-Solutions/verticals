@@ -2,6 +2,7 @@ import { PERMISSIONS } from "@gaespos/permissions";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { stripUndefined } from "../../../lib/strip-undefined.js";
+import { getRetailAccessScope, scopedRetailWhere } from "../retail-access-scope.js";
 import { procesarAvisosStock } from "../stock-alerts/service.js";
 import { bulkConteoFisico } from "./bulk-service.js";
 import {
@@ -33,10 +34,12 @@ const inventarioRoutes: FastifyPluginAsync = async (app) => {
   app.get("/", async (req) => {
     req.requirePerm(PERMISSIONS.INVENTARIO_LEER);
     const query = inventarioListQuerySchema.parse(req.query);
-    const where: Record<string, unknown> = {};
-    if (query.sucursalId) where.sucursalId = query.sucursalId;
-    if (query.varianteId) where.varianteId = query.varianteId;
-    if (query.productoId) where.variante = { productoId: query.productoId };
+    const filters: Record<string, unknown> = {};
+    if (query.sucursalId) filters.sucursalId = query.sucursalId;
+    if (query.varianteId) filters.varianteId = query.varianteId;
+    if (query.productoId) filters.variante = { productoId: query.productoId };
+    const scope = await getRetailAccessScope(req);
+    const where = scopedRetailWhere(scope, filters, { seller: false });
     const [total, items] = await Promise.all([
       req.tenantPrisma.inventarioSucursal.count({ where }),
       req.tenantPrisma.inventarioSucursal.findMany({
@@ -66,8 +69,9 @@ const inventarioRoutes: FastifyPluginAsync = async (app) => {
   app.get("/:varianteId/:sucursalId", async (req, reply) => {
     req.requirePerm(PERMISSIONS.INVENTARIO_LEER);
     const params = inventarioParamsSchema.parse(req.params);
-    const item = await req.tenantPrisma.inventarioSucursal.findUnique({
-      where: { varianteId_sucursalId: params },
+    const scope = await getRetailAccessScope(req);
+    const item = await req.tenantPrisma.inventarioSucursal.findFirst({
+      where: scopedRetailWhere(scope, params, { seller: false }),
       include: {
         variante: { include: { producto: { select: { id: true, nombre: true } } } },
         sucursal: { select: { id: true, codigo: true, nombre: true } },
@@ -83,10 +87,14 @@ const inventarioRoutes: FastifyPluginAsync = async (app) => {
     return item;
   });
 
-  app.patch("/:varianteId/:sucursalId", async (req) => {
+  app.patch("/:varianteId/:sucursalId", async (req, reply) => {
     req.requirePerm(PERMISSIONS.INVENTARIO_AJUSTAR);
     const params = inventarioParamsSchema.parse(req.params);
     const body = inventarioSetMinMaxSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.sucursal.findFirst({ where: scopedRetailWhere(scope, { id: params.sucursalId }, { branchField: "id", seller: false }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Inventario no encontrado" });
+    }
     return req.tenantPrisma.inventarioSucursal.upsert({
       where: { varianteId_sucursalId: params },
       create: {
@@ -106,15 +114,31 @@ const inventarioRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // Conteo físico masivo: el front parsea Excel/CSV y manda JSON (sku, sucursal, cantidad real).
-  app.post("/bulk-conteo", async (req) => {
+  app.post("/bulk-conteo", async (req, reply) => {
     req.requirePerm(PERMISSIONS.INVENTARIO_AJUSTAR);
     const body = bulkConteoSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!scope.owner) {
+      const codes = [...new Set(body.filas.map((fila) => fila.sucursalCodigo))];
+      const branches = await req.tenantPrisma.sucursal.findMany({
+        where: { codigo: { in: codes } },
+        select: { codigo: true, id: true },
+      });
+      const accessible = new Set(scope.branchIds);
+      if (branches.length !== codes.length || branches.some((branch) => !accessible.has(branch.id))) {
+        return reply.code(403).send({ statusCode: 403, error: "Forbidden", message: "El conteo incluye sucursales fuera de tu alcance" });
+      }
+    }
     return bulkConteoFisico(req.tenantPrisma, req.principal.userId, body.filas);
   });
 
   app.post("/ajustes", async (req, reply) => {
     req.requirePerm(PERMISSIONS.INVENTARIO_AJUSTAR);
     const body = ajusteManualSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.sucursal.findFirst({ where: scopedRetailWhere(scope, { id: body.sucursalId }, { branchField: "id", seller: false }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Sucursal no encontrada" });
+    }
     try {
       await req.tenantPrisma.$transaction(async (tx) => {
         await aplicarAjuste(tx, {
@@ -158,6 +182,14 @@ const inventarioRoutes: FastifyPluginAsync = async (app) => {
         message: "Sucursal origen y destino no pueden ser la misma",
       });
     }
+    const scope = await getRetailAccessScope(req);
+    const accessibleBranches = await req.tenantPrisma.sucursal.findMany({
+      where: scopedRetailWhere(scope, { id: { in: [body.sucursalOrigenId, body.sucursalDestinoId] } }, { branchField: "id", seller: false }),
+      select: { id: true },
+    });
+    if (accessibleBranches.length !== 2) {
+      return reply.code(403).send({ statusCode: 403, error: "Forbidden", message: "No tienes acceso a ambas sucursales de la transferencia" });
+    }
     let result: { salidaId: string; entradaId: string };
     try {
       result = await req.tenantPrisma.$transaction(async (tx) =>
@@ -189,16 +221,18 @@ const inventarioRoutes: FastifyPluginAsync = async (app) => {
   app.get("/movimientos", async (req) => {
     req.requirePerm(PERMISSIONS.INVENTARIO_LEER);
     const q = movimientosListQuerySchema.parse(req.query);
-    const where: Record<string, unknown> = {};
-    if (q.varianteId) where.varianteId = q.varianteId;
-    if (q.sucursalId) where.sucursalId = q.sucursalId;
-    if (q.tipo) where.tipo = q.tipo;
+    const filters: Record<string, unknown> = {};
+    if (q.varianteId) filters.varianteId = q.varianteId;
+    if (q.sucursalId) filters.sucursalId = q.sucursalId;
+    if (q.tipo) filters.tipo = q.tipo;
     if (q.desde || q.hasta) {
-      where.createdAt = {
+      filters.createdAt = {
         ...(q.desde ? { gte: new Date(q.desde) } : {}),
         ...(q.hasta ? { lte: new Date(q.hasta) } : {}),
       };
     }
+    const scope = await getRetailAccessScope(req);
+    const where = scopedRetailWhere(scope, filters, { seller: false });
     const [total, items] = await Promise.all([
       req.tenantPrisma.inventarioMovimiento.count({ where }),
       req.tenantPrisma.inventarioMovimiento.findMany({

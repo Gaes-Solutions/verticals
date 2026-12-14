@@ -61,6 +61,7 @@ import {
   setToken,
   setUserId,
 } from "./lib/api.js";
+import { ownerEmailVerificationTokenFromHash } from "./lib/owner-email-verification.js";
 import { AutomatizacionesPage } from "./pages/AutomatizacionesPage.js";
 import { AyudaPage } from "./pages/AyudaPage.js";
 import { CfdiPage } from "./pages/CfdiPage.js";
@@ -306,7 +307,9 @@ function SessionApp() {
   const [restoreError, setRestoreError] = useState(false);
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [registrando, setRegistrando] = useState(false);
+  const [registrando, setRegistrando] = useState(() =>
+    Boolean(ownerEmailVerificationTokenFromHash(window.location.hash)),
+  );
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [helpPanel, setHelpPanel] = useState<"ayuda" | "manual" | null>(null);

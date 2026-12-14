@@ -1,6 +1,7 @@
 import { PERMISSIONS } from "@gaespos/permissions";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
+import { getRetailAccessScope } from "../retail-access-scope.js";
 import { getResumenVentas } from "./service.js";
 
 const resumenQuerySchema = z.object({
@@ -11,7 +12,8 @@ const reportesRoutes: FastifyPluginAsync = async (app) => {
   app.get("/resumen", async (req) => {
     req.requirePerm(PERMISSIONS.REPORTES_VENTAS);
     const { dias } = resumenQuerySchema.parse(req.query);
-    return getResumenVentas(req.tenantPrisma, dias);
+    const scope = await getRetailAccessScope(req);
+    return getResumenVentas(req.tenantPrisma, dias, scope.owner ? undefined : scope.branchIds);
   });
 };
 

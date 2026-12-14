@@ -31,6 +31,15 @@ export const loginAdminTenantSchema = z.object({
   password: z.string().min(1).max(120),
 });
 
+export const ownerEmailVerificationSchema = z.object({
+  token: z.string().min(32).max(128),
+});
+
+export const resendOwnerEmailVerificationSchema = z.object({
+  tenantSlug: z.string().min(3).max(40),
+  email: z.string().email().toLowerCase(),
+});
+
 export const paymentMethodSchema = z.object({
   type: z.enum(["card", "oxxo", "spei", "manual"]),
   setDefault: z.boolean().optional(),

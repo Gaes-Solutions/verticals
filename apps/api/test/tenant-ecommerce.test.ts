@@ -14,6 +14,8 @@ let pagoMock: MockPaymentProvider;
 let shippingMock: MockShippingProvider;
 let emailMock: MockEmailProvider;
 let ownerToken: string;
+let managerToken: string;
+let warehouseId: string;
 let sucursalId: string;
 let varianteId: string;
 let productoPublicadoId: string;
@@ -62,6 +64,20 @@ beforeAll(async () => {
     nombre: "Dueño Ecom",
   });
   ownerToken = (await loginTenantUser(app, TENANT_SLUG, OWNER.email, OWNER.password)).accessToken;
+  await createTenantUser(TENANT_SLUG, {
+    email: "manager-ecom@test.local",
+    password: "ChangeMe!2026",
+    rolCodigo: "gerente",
+    nombre: "Manager Ecom",
+  });
+  managerToken = (await loginTenantUser(app, TENANT_SLUG, "manager-ecom@test.local", "ChangeMe!2026")).accessToken;
+  const warehouse = await createTenantUser(TENANT_SLUG, {
+    email: "warehouse-ecom@test.local",
+    password: "ChangeMe!2026",
+    rolCodigo: "almacen",
+    nombre: "Warehouse Ecom",
+  });
+  warehouseId = warehouse.id;
 
   const sucs = await app.inject({ method: "GET", url: "/t/sucursales", headers: auth(ownerToken) });
   sucursalId = (sucs.json() as Array<{ id: string; codigo: string }>).find(
@@ -1644,5 +1660,77 @@ describe("Tienda 100%: perfil + cambio de contraseña del cliente", () => {
     });
     expect(login.statusCode).toBe(200);
     expect(login.json().accessToken).toBeTruthy();
+  });
+});
+
+describe("alcance de pedidos online sin sucursal", () => {
+  it("solo dueño puede ver y asignar el fulfillment inicial; gerente lo ve después de la asignación local", async () => {
+    const db = getTenantClient(TENANT_SLUG);
+    const order = await db.pedidoEcommerce.create({
+      data: {
+        folioPublico: "ECOM-UNASSIGNED-SCOPE-QA",
+        emailComprador: "unassigned-scope@example.invalid",
+        subtotal: "100",
+        total: "100",
+        metodoEnvio: "paqueteria",
+      },
+    });
+    const managerListBefore = await app.inject({
+      method: "GET",
+      url: "/t/pedidos-ecommerce",
+      headers: auth(managerToken),
+    });
+    expect(managerListBefore.statusCode).toBe(200);
+    expect(managerListBefore.json().items.some((item: { id: string }) => item.id === order.id)).toBe(false);
+    expect(
+      (await app.inject({
+        method: "GET",
+        url: `/t/pedidos-ecommerce/${order.id}`,
+        headers: auth(managerToken),
+      })).statusCode,
+    ).toBe(404);
+    expect(
+      (await app.inject({
+        method: "GET",
+        url: `/t/pedidos-ecommerce/${order.id}`,
+        headers: auth(ownerToken),
+      })).statusCode,
+    ).toBe(200);
+    const assign = await app.inject({
+      method: "PATCH",
+      url: `/t/pedidos-ecommerce/${order.id}/asignar`,
+      headers: auth(ownerToken),
+      payload: { usuarioId: warehouseId },
+    });
+    expect(assign.statusCode, assign.body).toBe(200);
+    expect(
+      (await app.inject({
+        method: "GET",
+        url: `/t/pedidos-ecommerce/${order.id}`,
+        headers: auth(managerToken),
+      })).statusCode,
+    ).toBe(200);
+
+    // Even if e-commerce read is granted as a custom permission, seller scope remains own-assignment only.
+    const seller = await createTenantUser(TENANT_SLUG, {
+      email: "seller-ecom-scope@test.local",
+      password: "ChangeMe!2026",
+      rolCodigo: "vendedor",
+      nombre: "Seller Ecom Scope",
+    });
+    const sellerRole = await db.rol.findUniqueOrThrow({ where: { codigo: "vendedor" } });
+    const rolePermissions = Array.isArray(sellerRole.permisos) ? sellerRole.permisos : [];
+    await db.rol.update({
+      where: { id: sellerRole.id },
+      data: { permisos: [...new Set([...rolePermissions, "ecommerce.pedidos_leer"])] },
+    });
+    const sellerToken = (await loginTenantUser(app, TENANT_SLUG, "seller-ecom-scope@test.local", "ChangeMe!2026")).accessToken;
+    expect(
+      (await app.inject({ method: "GET", url: `/t/pedidos-ecommerce/${order.id}`, headers: auth(sellerToken) })).statusCode,
+    ).toBe(404);
+    await db.pedidoEcommerce.update({ where: { id: order.id }, data: { asignadoAId: seller.id } });
+    expect(
+      (await app.inject({ method: "GET", url: `/t/pedidos-ecommerce/${order.id}`, headers: auth(sellerToken) })).statusCode,
+    ).toBe(200);
   });
 });

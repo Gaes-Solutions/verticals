@@ -1,3 +1,4 @@
+import { getTenantClient } from "@gaespos/db";
 import { MockRecargaProvider } from "@gaespos/recargas";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -123,6 +124,11 @@ describe("catálogo y configuración proveedor", () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().isPrimario).toBe(true);
     expect(Number(res.json().saldoPrefondeado)).toBe(5000);
+    const stored = await getTenantClient(TENANT_SLUG).recargaProveedorConfig.findUniqueOrThrow({
+      where: { proveedorCodigo: "mock" },
+    });
+    expect(stored.apiKeyEncrypted).not.toBe("stub-mock-key-1234567890");
+    expect(stored.apiKeyEncrypted).toMatch(/^enc:v1:/);
   });
 
   it("cajero NO puede configurar proveedor (sin RECARGAS_CONFIGURAR, 403)", async () => {

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   aplicarCupon,
   calcularProrrateo,
@@ -12,6 +12,7 @@ import {
   type Subscription,
   type Tenant,
   type TenantUserAdmin,
+  getTenantClient,
   onboardTenant,
   seedTenantDefaults,
 } from "@gaespos/db";
@@ -32,6 +33,10 @@ export class BillingError extends Error {
 }
 
 const TRIAL_DAYS = 14;
+const OWNER_EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
+const OWNER_EMAIL_RESEND_WINDOW_MS = 24 * 60 * 60 * 1000;
+const OWNER_EMAIL_RESEND_COOLDOWN_MS = 60 * 1000;
+const OWNER_EMAIL_RESEND_MAX_PER_WINDOW = 5;
 function mockBillingAllowed(): boolean {
   return (
     ["test", "development"].includes(process.env.NODE_ENV ?? "") &&
@@ -168,6 +173,7 @@ export interface SignupResult {
   tenant: Tenant;
   admin: TenantUserAdmin;
   subscription: Subscription;
+  ownerEmailVerificationToken?: string;
 }
 
 async function resolverCuponSignup(
@@ -179,7 +185,7 @@ async function resolverCuponSignup(
   return coupon?.isActive ? coupon.id : undefined;
 }
 
-function tenantUpdateDataFromSignup(input: SignupInput, currency: string, trialEnd: Date) {
+function tenantUpdateDataFromSignup(input: SignupInput, currency: string, trialEnd: Date | null) {
   const data: Record<string, unknown> = {
     vertical: input.vertical,
     country: input.country ?? "MX",
@@ -198,6 +204,7 @@ function tenantUpdateDataFromSignup(input: SignupInput, currency: string, trialE
 export async function signupPublico(
   master: MasterPrismaClient,
   input: SignupInput,
+  options: { requireOwnerEmailVerification?: boolean } = {},
 ): Promise<SignupResult> {
   if (!/^[a-z0-9-]{3,40}$/.test(input.slug)) {
     throw new BillingError(400, "Slug inválido (3-40 chars, [a-z0-9-])");
@@ -223,6 +230,12 @@ export async function signupPublico(
   }
   if (!price) throw new BillingError(400, `Plan sin precio para ${currency}/${interval}`);
 
+  const requireOwnerEmailVerification = options.requireOwnerEmailVerification === true;
+  // For public signup, never give the chosen password to an active account before
+  // the inbox is proven. A fresh random secret is replaced after confirmation.
+  const initialPassword = requireOwnerEmailVerification
+    ? randomBytes(32).toString("base64url")
+    : input.adminPassword;
   try {
     await onboardTenant({
       slug: input.slug,
@@ -231,7 +244,7 @@ export async function signupPublico(
       vertical: input.vertical,
       failIfExists: true,
       ownerEmail: input.adminEmail,
-      ownerPassword: input.adminPassword,
+      ownerPassword: initialPassword,
       ownerNombre: input.adminName,
     });
   } catch (err) {
@@ -244,13 +257,13 @@ export async function signupPublico(
   }
 
   const now = new Date();
-  const trialEnd = daysFromNow(TRIAL_DAYS);
+  const trialEnd = requireOwnerEmailVerification ? null : daysFromNow(TRIAL_DAYS);
   const updated = await master.tenant.update({
     where: { slug: input.slug },
     data: tenantUpdateDataFromSignup(input, currency, trialEnd),
   });
 
-  const passwordHash = await argon2Hash(input.adminPassword);
+  const passwordHash = await argon2Hash(initialPassword);
   const admin = await master.tenantUserAdmin.create({
     data: {
       tenantId: updated.id,
@@ -274,10 +287,10 @@ export async function signupPublico(
       status: "trialing",
       currency,
       interval,
-      trialStart: now,
+      trialStart: requireOwnerEmailVerification ? null : now,
       trialEnd,
       currentPeriodStart: now,
-      currentPeriodEnd: trialEnd,
+      currentPeriodEnd: trialEnd ?? now,
       ...(couponId ? { discountCouponId: couponId } : {}),
     },
   });
@@ -294,7 +307,202 @@ export async function signupPublico(
 
   await seedTenantDefaults(input.slug).catch(() => undefined);
 
-  return { tenant: updated, admin, subscription };
+  let ownerEmailVerificationToken: string | undefined;
+  if (requireOwnerEmailVerification) {
+    const tenantDb = getTenantClient(input.slug);
+    const owner = await tenantDb.usuario.update({
+      where: { email: input.adminEmail },
+      data: { isActive: false },
+      select: { id: true },
+    });
+    await master.usuarioDirectorio.updateMany({
+      where: { tenantId: updated.id, usuarioId: owner.id },
+      data: { activo: false },
+    });
+    ownerEmailVerificationToken = randomBytes(32).toString("base64url");
+    await master.tenantOwnerEmailVerification.create({
+      data: {
+        tenantId: updated.id,
+        email: input.adminEmail,
+        tokenHash: hashOwnerEmailVerificationToken(ownerEmailVerificationToken),
+        ownerPasswordHash: await argon2Hash(input.adminPassword),
+        expiresAt: new Date(Date.now() + OWNER_EMAIL_VERIFICATION_TTL_MS),
+        resendCount: 0,
+      },
+    });
+  }
+
+  return {
+    tenant: updated,
+    admin,
+    subscription,
+    ...(ownerEmailVerificationToken ? { ownerEmailVerificationToken } : {}),
+  };
+}
+
+function hashOwnerEmailVerificationToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+export async function reenviarVerificacionCorreoDueno(
+  master: MasterPrismaClient,
+  input: { tenantSlug: string; email: string },
+): Promise<string | null> {
+  const tenant = await master.tenant.findUnique({
+    where: { slug: input.tenantSlug },
+    select: { id: true, slug: true },
+  });
+  if (!tenant) return null;
+  const pending = await master.tenantOwnerEmailVerification.findUnique({
+    where: { tenantId: tenant.id },
+  });
+  if (!pending || pending.email !== input.email.toLowerCase() || pending.activatedAt) return null;
+
+  // A prior request may have recorded proof but died while activating the
+  // tenant schema. Resend is also a safe recovery trigger for that idempotent
+  // activation; no new password or session is created.
+  if (pending.verifiedAt) {
+    await activarDuenoConfirmado(master, {
+      id: pending.id,
+      tenantId: pending.tenantId,
+      tenantSlug: tenant.slug,
+      email: pending.email,
+      ownerPasswordHash: pending.ownerPasswordHash,
+    });
+    return null;
+  }
+
+  return master.$transaction(async (tx) => {
+    // Serialize resend decisions per tenant row so concurrent requests and
+    // distributed IPs cannot bypass the durable per-account budget.
+    await tx.$queryRaw`SELECT id FROM tenant_owner_email_verifications WHERE id = ${pending.id} FOR UPDATE`;
+    const current = await tx.tenantOwnerEmailVerification.findUnique({ where: { id: pending.id } });
+    if (
+      !current ||
+      current.email !== input.email.toLowerCase() ||
+      current.activatedAt ||
+      current.verifiedAt
+    )
+      return null;
+
+    const now = new Date();
+    if (
+      current.resendLastSentAt &&
+      current.resendLastSentAt.getTime() > now.getTime() - OWNER_EMAIL_RESEND_COOLDOWN_MS
+    )
+      return null;
+
+    const windowExpired =
+      !current.resendWindowStartedAt ||
+      current.resendWindowStartedAt.getTime() <= now.getTime() - OWNER_EMAIL_RESEND_WINDOW_MS;
+    const count = windowExpired ? 0 : current.resendCount;
+    if (count >= OWNER_EMAIL_RESEND_MAX_PER_WINDOW) return null;
+
+    const token = randomBytes(32).toString("base64url");
+    await tx.tenantOwnerEmailVerification.update({
+      where: { id: current.id },
+      data: {
+        tokenHash: hashOwnerEmailVerificationToken(token),
+        expiresAt: new Date(now.getTime() + OWNER_EMAIL_VERIFICATION_TTL_MS),
+        resendWindowStartedAt: windowExpired ? now : current.resendWindowStartedAt,
+        resendLastSentAt: now,
+        resendCount: count + 1,
+      },
+    });
+    return token;
+  });
+}
+
+export async function verificarCorreoDueno(
+  master: MasterPrismaClient,
+  token: string,
+): Promise<boolean> {
+  let verification = await master.tenantOwnerEmailVerification.findUnique({
+    where: { tokenHash: hashOwnerEmailVerificationToken(token) },
+    include: { tenant: { select: { slug: true } } },
+  });
+  const now = new Date();
+  if (
+    !verification ||
+    verification.activatedAt ||
+    (!verification.verifiedAt && verification.expiresAt <= now)
+  )
+    return false;
+
+  if (!verification.verifiedAt) {
+    const claimed = await master.tenantOwnerEmailVerification.updateMany({
+      where: { id: verification.id, verifiedAt: null, activatedAt: null, expiresAt: { gt: now } },
+      data: { verifiedAt: now },
+    });
+    if (claimed.count !== 1) {
+      // Another request may have claimed the same proof and then been
+      // interrupted. Reload and resume only that already-verified activation.
+      const current = await master.tenantOwnerEmailVerification.findUnique({
+        where: { id: verification.id },
+        include: { tenant: { select: { slug: true } } },
+      });
+      if (!current?.verifiedAt || current.activatedAt) return false;
+      verification = current;
+    } else {
+      verification = { ...verification, verifiedAt: now };
+    }
+  }
+
+  await activarDuenoConfirmado(master, {
+    id: verification.id,
+    tenantId: verification.tenantId,
+    tenantSlug: verification.tenant.slug,
+    email: verification.email,
+    ownerPasswordHash: verification.ownerPasswordHash,
+  });
+  return true;
+}
+
+async function activarDuenoConfirmado(
+  master: MasterPrismaClient,
+  input: {
+    id: string;
+    tenantId: string;
+    tenantSlug: string;
+    email: string;
+    ownerPasswordHash: string;
+  },
+): Promise<void> {
+  const tenantDb = getTenantClient(input.tenantSlug);
+  const owner = await tenantDb.usuario.update({
+    where: { email: input.email },
+    data: { passwordHash: input.ownerPasswordHash, isActive: true },
+    select: { id: true },
+  });
+  await master.$transaction(async (tx) => {
+    const now = new Date();
+    const trialEnd = daysFromNow(TRIAL_DAYS);
+    await tx.usuarioDirectorio.updateMany({
+      where: { tenantId: input.tenantId, usuarioId: owner.id },
+      data: { activo: true },
+    });
+    await tx.tenantUserAdmin.update({
+      where: { tenantId_email: { tenantId: input.tenantId, email: input.email } },
+      data: { passwordHash: input.ownerPasswordHash },
+    });
+    await tx.tenant.updateMany({
+      where: { id: input.tenantId, trialEndsAt: null },
+      data: { trialEndsAt: trialEnd },
+    });
+    await tx.subscription.updateMany({
+      where: { tenantId: input.tenantId, status: "trialing", trialStart: null, trialEnd: null },
+      data: {
+        trialStart: now,
+        trialEnd,
+        currentPeriodStart: now,
+        currentPeriodEnd: trialEnd,
+      },
+    });
+    await tx.tenantOwnerEmailVerification.updateMany({
+      where: { id: input.id, verifiedAt: { not: null }, activatedAt: null },
+      data: { activatedAt: now },
+    });
+  });
 }
 
 export interface AdminTenantPrincipal {
@@ -324,6 +532,13 @@ export async function loginAdminTenant(
   }
   const ok = await argon2Verify(admin.passwordHash, input.password);
   if (!ok) throw new BillingError(401, "Credenciales inválidas");
+  const pendingEmailVerification = await master.tenantOwnerEmailVerification.findUnique({
+    where: { tenantId: tenant.id },
+    select: { email: true, activatedAt: true },
+  });
+  if (pendingEmailVerification?.email === admin.email && !pendingEmailVerification.activatedAt) {
+    throw new BillingError(401, "Confirma tu correo antes de iniciar sesión");
+  }
   await master.tenantUserAdmin.update({
     where: { id: admin.id },
     data: { lastLoginAt: new Date() },

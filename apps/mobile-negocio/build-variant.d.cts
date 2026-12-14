@@ -1,5 +1,5 @@
 export declare const MOBILE_BUSINESS_API: {
-  readonly staging: "https://verticals-staging.up.railway.app/api";
+  readonly staging: "https://verticals-staging.up.railway.app";
   readonly production: "https://app.angaes.com/api";
 };
 

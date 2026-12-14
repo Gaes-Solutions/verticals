@@ -2,6 +2,7 @@ import { type MasterPrismaClient, type TenantPrismaClient, getTenantClient } fro
 import { type PermissionCode, mergeRolePermissions } from "@gaespos/permissions";
 import { verify as argon2Verify } from "@node-rs/argon2";
 import { authenticator } from "otplib";
+import { decryptSecret, encryptSecret, shouldReencryptSecret } from "../../lib/field-encryption.js";
 import { consumeBackupCode, generateBackupCodes, hashBackupCodes } from "../../lib/mfa-backup.js";
 
 const TOTP_ISSUER = "GaesSoft";
@@ -179,6 +180,7 @@ export interface TenantUserMfa {
 export async function loadTenantUserMfa(
   tenantPrisma: TenantPrismaClient,
   by: { id: string } | { email: string },
+  tenantSlug: string,
 ): Promise<TenantUserMfa | null> {
   const u = await tenantPrisma.usuario.findUnique({
     where: by as { id: string },
@@ -193,7 +195,17 @@ export async function loadTenantUserMfa(
       isActive: true,
     },
   });
-  return u;
+  if (!u?.mfaSecret) return u;
+  const context = `tenant:${tenantSlug}:usuario:${u.id}:mfaSecret`;
+  const plaintext = decryptSecret(u.mfaSecret, context);
+  if (shouldReencryptSecret(u.mfaSecret)) {
+    const original = u.mfaSecret;
+    await tenantPrisma.usuario.updateMany({
+      where: { id: u.id, mfaSecret: original },
+      data: { mfaSecret: encryptSecret(plaintext, context) },
+    });
+  }
+  return { ...u, mfaSecret: plaintext };
 }
 
 /** Guarda un secret pendiente de confirmar (no habilita el MFA todavía). */
@@ -201,10 +213,12 @@ export async function setTenantPendingSecret(
   tenantPrisma: TenantPrismaClient,
   userId: string,
   secret: string,
+  tenantSlug: string,
 ): Promise<void> {
+  const context = `tenant:${tenantSlug}:usuario:${userId}:mfaSecret`;
   await tenantPrisma.usuario.update({
     where: { id: userId },
-    data: { mfaSecret: secret, mfaVerifiedAt: null, mfaEnabled: false },
+    data: { mfaSecret: encryptSecret(secret, context), mfaVerifiedAt: null, mfaEnabled: false },
   });
 }
 

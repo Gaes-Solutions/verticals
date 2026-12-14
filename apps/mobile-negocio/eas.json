@@ -11,10 +11,11 @@
       "android": { "buildType": "apk" },
       "env": {
         "APP_VARIANT": "staging",
-        "EXPO_PUBLIC_API_URL": "https://verticals-staging.up.railway.app/api"
+        "EXPO_PUBLIC_API_URL": "https://verticals-staging.up.railway.app"
       }
     },
     "preview": {
+      "autoIncrement": true,
       "distribution": "internal",
       "corepack": true,
       "android": {
@@ -22,7 +23,7 @@
       },
       "env": {
         "APP_VARIANT": "staging",
-        "EXPO_PUBLIC_API_URL": "https://verticals-staging.up.railway.app/api"
+        "EXPO_PUBLIC_API_URL": "https://verticals-staging.up.railway.app"
       }
     },
     "production": {

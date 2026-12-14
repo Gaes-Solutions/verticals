@@ -16,6 +16,7 @@ export interface TenantPrincipal extends PermissionPrincipal {
   userId: string;
   email: string;
   tenantSlug: string;
+  roleCodes: string[];
 }
 
 declare module "fastify" {
@@ -87,6 +88,7 @@ const tenantContextPlugin: FastifyPluginAsync = async (app) => {
       userId: fresh.id,
       email: fresh.email,
       tenantSlug: req.user.tenantSlug,
+      roleCodes: fresh.roleCodes,
       // La tienda solo hace lo que hace un comprador, tenga los roles que tenga.
       permissions: esTiendaWeb ? [PERMISSIONS.ECOMMERCE_TIENDA_WEB] : fresh.permissions,
       isOwner: esTiendaWeb ? false : fresh.isOwner,

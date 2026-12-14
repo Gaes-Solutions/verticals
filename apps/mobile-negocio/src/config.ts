@@ -10,6 +10,8 @@ export const API_URL = extra.apiUrl;
 
 /** Clave del token en el almacenamiento seguro del sistema. */
 export const TOKEN_KEY = "gaessoft_negocio_token";
+/** Sesión renovable de la app nativa, almacenada en SecureStore. */
+export const REFRESH_TOKEN_KEY = "gaessoft_negocio_refresh_token";
 /** Clave del slug del tenant (para reintentar login/biometría). */
 export const TENANT_KEY = "gaessoft_negocio_tenant";
 /** Preferencia del usuario: entrar con huella/Face ID ("1" activado). */

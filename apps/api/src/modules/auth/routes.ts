@@ -12,6 +12,7 @@ import {
   findActiveAdminByEmail,
   findValidRefreshToken,
   generateTotpSecret,
+  loadAdminMfaById,
   markMfaVerified,
   recordMfaStep,
   resetAdminBackupCodes,
@@ -94,7 +95,7 @@ const authRoutes: FastifyPluginAsync<{ config: Config }> = async (app, opts) => 
       return null;
     }
     if (req.user.kind !== "admin_mfa") return null;
-    const admin = await app.masterPrisma.adminUser.findUnique({ where: { id: req.user.sub } });
+    const admin = await loadAdminMfaById(req.user.sub, app.masterPrisma);
     return admin?.active ? admin : null;
   }
 
@@ -244,7 +245,7 @@ const authRoutes: FastifyPluginAsync<{ config: Config }> = async (app, opts) => 
           .code(401)
           .send({ statusCode: 401, error: "Unauthorized", message: "Sesión inválida" });
       }
-      const admin = await app.masterPrisma.adminUser.findUnique({ where: { id: req.user.sub } });
+      const admin = await loadAdminMfaById(req.user.sub, app.masterPrisma);
       if (!admin || !admin.mfaVerifiedAt) {
         return reply
           .code(409)

@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { bajaDelDirectorio, registrarEnDirectorio } from "../../auth-tenant/directorio.js";
 import { TIENDA_WEB_EMAIL } from "../../storefront/tienda-web.js";
+import { canUseBranches, getRetailAccessScope, userHasScopedBranch } from "../retail-access-scope.js";
 import {
   type UsuarioUpdateInput,
   assignRolSchema,
@@ -67,6 +68,20 @@ async function assertCanDeactivateTarget(req: FastifyRequest, targetId: string):
   }
 }
 
+/** Non-owners may manage only users who belong to at least one assigned branch. */
+async function targetIsInScope(req: FastifyRequest, targetId: string): Promise<boolean> {
+  const scope = await getRetailAccessScope(req);
+  return userHasScopedBranch(req, scope, targetId);
+}
+
+function userNotFound(reply: import("fastify").FastifyReply) {
+  return reply.code(404).send({
+    statusCode: 404,
+    error: "Not Found",
+    message: "Usuario no encontrado",
+  });
+}
+
 async function buildUsuarioUpdateData(body: UsuarioUpdateInput): Promise<Record<string, unknown>> {
   const data: Record<string, unknown> = {};
   if (body.nombre !== undefined) data.nombre = body.nombre;
@@ -120,12 +135,21 @@ const usuariosRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/", async (req) => {
     req.requirePerm(PERMISSIONS.USUARIOS_LEER);
+    const scope = await getRetailAccessScope(req);
     const items = await req.tenantPrisma.usuario.findMany({
-      where: { email: { not: TIENDA_WEB_EMAIL } },
+      where: {
+        email: { not: TIENDA_WEB_EMAIL },
+        ...(scope.owner
+          ? {}
+          : { sucursales: { some: { sucursalId: { in: scope.branchIds } } } }),
+      },
       orderBy: { email: "asc" },
       include: {
         roles: { include: { rol: { select: { id: true, codigo: true, nombre: true } } } },
-        sucursales: { include: { sucursal: { select: { id: true, codigo: true, nombre: true } } } },
+        sucursales: {
+          ...(scope.owner ? {} : { where: { sucursalId: { in: scope.branchIds } } }),
+          include: { sucursal: { select: { id: true, codigo: true, nombre: true } } },
+        },
       },
     });
     return items.map((u) => ({
@@ -175,14 +199,18 @@ const usuariosRoutes: FastifyPluginAsync = async (app) => {
   app.get("/:id", async (req, reply) => {
     req.requirePerm(PERMISSIONS.USUARIOS_LEER);
     const params = usuarioIdParamSchema.parse(req.params);
+    const scope = await getRetailAccessScope(req);
     const u = await req.tenantPrisma.usuario.findUnique({
       where: { id: params.id },
       include: {
         roles: { include: { rol: { select: { id: true, codigo: true, nombre: true } } } },
-        sucursales: { include: { sucursal: { select: { id: true, codigo: true, nombre: true } } } },
+        sucursales: {
+          ...(scope.owner ? {} : { where: { sucursalId: { in: scope.branchIds } } }),
+          include: { sucursal: { select: { id: true, codigo: true, nombre: true } } },
+        },
       },
     });
-    if (!u) {
+    if (!u || (!scope.owner && u.sucursales.length === 0)) {
       return reply.code(404).send({
         statusCode: 404,
         error: "Not Found",
@@ -206,6 +234,10 @@ const usuariosRoutes: FastifyPluginAsync = async (app) => {
   app.post("/", async (req, reply) => {
     req.requirePerm(PERMISSIONS.USUARIOS_CREAR);
     const body = usuarioCreateSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!canUseBranches(scope, body.sucursalIds)) {
+      return reply.code(403).send({ statusCode: 403, error: "Forbidden", message: "No puedes asignar usuarios a una sucursal fuera de tu alcance" });
+    }
     await assertCanGrantRoles(req, body.rolIds);
     const passwordHash = await argon2Hash(body.password);
     const pinHash = body.pin ? await argon2Hash(body.pin) : null;
@@ -240,10 +272,11 @@ const usuariosRoutes: FastifyPluginAsync = async (app) => {
     return reply.code(201).send({ id: created.id, email: created.email });
   });
 
-  app.patch("/:id", async (req) => {
+  app.patch("/:id", async (req, reply) => {
     req.requirePerm(PERMISSIONS.USUARIOS_ACTUALIZAR);
     const params = usuarioIdParamSchema.parse(req.params);
     const body = usuarioUpdateSchema.parse(req.body);
+    if (!(await targetIsInScope(req, params.id))) return userNotFound(reply);
     if (body.isActive === false) {
       await assertCanDeactivateTarget(req, params.id);
     }
@@ -262,9 +295,10 @@ const usuariosRoutes: FastifyPluginAsync = async (app) => {
     return { id: updated.id, email: updated.email };
   });
 
-  app.delete("/:id", async (req) => {
+  app.delete("/:id", async (req, reply) => {
     req.requirePerm(PERMISSIONS.USUARIOS_ARCHIVAR);
     const params = usuarioIdParamSchema.parse(req.params);
+    if (!(await targetIsInScope(req, params.id))) return userNotFound(reply);
     await assertCanDeactivateTarget(req, params.id);
     const archived = await req.tenantPrisma.usuario.update({
       where: { id: params.id },
@@ -278,6 +312,7 @@ const usuariosRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.USUARIOS_ASIGNAR_ROL);
     const params = usuarioIdParamSchema.parse(req.params);
     const body = assignRolSchema.parse(req.body);
+    if (!(await targetIsInScope(req, params.id))) return userNotFound(reply);
     await assertCanGrantRoles(req, [body.rolId]);
     await req.tenantPrisma.usuarioRol.upsert({
       where: { usuarioId_rolId: { usuarioId: params.id, rolId: body.rolId } },
@@ -290,6 +325,7 @@ const usuariosRoutes: FastifyPluginAsync = async (app) => {
   app.delete("/:id/roles/:rolId", async (req, reply) => {
     req.requirePerm(PERMISSIONS.USUARIOS_ASIGNAR_ROL);
     const params = usuarioIdParamSchema.parse(req.params);
+    if (!(await targetIsInScope(req, params.id))) return userNotFound(reply);
     const rolId = (req.params as { rolId?: string }).rolId;
     if (!rolId) {
       return reply.code(400).send({
@@ -311,9 +347,17 @@ const usuariosRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.USUARIOS_ASIGNAR_ROL);
     const params = usuarioIdParamSchema.parse(req.params);
     const body = assignSucursalSchema.parse(req.body);
+    if (!(await targetIsInScope(req, params.id))) return userNotFound(reply);
+    const scope = await getRetailAccessScope(req);
+    if (!canUseBranches(scope, [body.sucursalId])) {
+      return reply.code(403).send({ statusCode: 403, error: "Forbidden", message: "No puedes asignar usuarios a una sucursal fuera de tu alcance" });
+    }
     if (body.isPrimary === true) {
       await req.tenantPrisma.usuarioSucursal.updateMany({
-        where: { usuarioId: params.id },
+        where: {
+          usuarioId: params.id,
+          ...(scope.owner ? {} : { sucursalId: { in: scope.branchIds } }),
+        },
         data: { isPrimary: false },
       });
     }
@@ -333,6 +377,7 @@ const usuariosRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.USUARIOS_RESET_PASSWORD);
     const params = usuarioIdParamSchema.parse(req.params);
     const body = resetPasswordSchema.parse(req.body);
+    if (!(await targetIsInScope(req, params.id))) return userNotFound(reply);
 
     const target = await req.tenantPrisma.usuario.findUnique({
       where: { id: params.id },

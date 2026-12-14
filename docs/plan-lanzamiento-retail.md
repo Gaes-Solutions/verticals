@@ -1,5 +1,7 @@
 # Plan de lanzamiento comercial de GaesSoft Retail
 
+La definición del producto, los seis roles de tienda, la relación entre POS, inventario, tienda online y kioscos, y sus criterios de aceptación están en [Vertical de tienda (Retail)](vertical-tienda.md).
+
 Objetivo: comenzar a vender la vertical de tienda lo antes posible sin poner en riesgo los datos ni la operación de los primeros comercios.
 
 ## Alcance del primer lanzamiento

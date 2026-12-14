@@ -22,35 +22,44 @@ export interface SeedRolePlantillasResult {
   actualizadas: number;
 }
 
+export interface RolePlantillaSpec {
+  vertical: string;
+  codigo: string;
+  nombre: string;
+  descripcion: string | null;
+  permisos: string[];
+}
+
+export function rolePlantillaSpecs(): RolePlantillaSpec[] {
+  return PRESET_ROLES_RETAIL.flatMap((preset) => {
+    const verticales = VERTICAL_MAP[preset.codigo] ?? ["todas"];
+    return verticales.map((vertical) => ({
+      vertical,
+      codigo: preset.codigo,
+      nombre: preset.nombre,
+      descripcion: preset.descripcion ?? null,
+      permisos: [...(preset.permisos as readonly string[])],
+    }));
+  });
+}
+
 /** Siembra/actualiza las plantillas de rol base (idempotente, upsert por vertical+codigo). */
 export async function seedRolePlantillas(): Promise<SeedRolePlantillasResult> {
   let creadas = 0;
   let actualizadas = 0;
-  for (const preset of PRESET_ROLES_RETAIL) {
-    const verticales = VERTICAL_MAP[preset.codigo] ?? ["todas"];
-    const permisos = [...(preset.permisos as readonly string[])];
-    for (const vertical of verticales) {
-      const existente = await masterPrisma.rolePlantilla.findUnique({
-        where: { vertical_codigo: { vertical, codigo: preset.codigo } },
+  for (const spec of rolePlantillaSpecs()) {
+    const existente = await masterPrisma.rolePlantilla.findUnique({
+      where: { vertical_codigo: { vertical: spec.vertical, codigo: spec.codigo } },
+    });
+    if (existente) {
+      await masterPrisma.rolePlantilla.update({
+        where: { id: existente.id },
+        data: { nombre: spec.nombre, descripcion: spec.descripcion, permisos: spec.permisos },
       });
-      if (existente) {
-        await masterPrisma.rolePlantilla.update({
-          where: { id: existente.id },
-          data: { nombre: preset.nombre, descripcion: preset.descripcion ?? null, permisos },
-        });
-        actualizadas += 1;
-      } else {
-        await masterPrisma.rolePlantilla.create({
-          data: {
-            vertical,
-            codigo: preset.codigo,
-            nombre: preset.nombre,
-            descripcion: preset.descripcion ?? null,
-            permisos,
-          },
-        });
-        creadas += 1;
-      }
+      actualizadas += 1;
+    } else {
+      await masterPrisma.rolePlantilla.create({ data: spec });
+      creadas += 1;
     }
   }
   return { creadas, actualizadas };

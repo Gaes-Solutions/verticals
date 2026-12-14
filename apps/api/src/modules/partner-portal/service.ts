@@ -12,6 +12,7 @@ export interface ComisionesPartnerResult {
   resumen: Array<{ estado: string; total: string; cantidad: number }>;
 }
 import { hash as argon2Hash, verify as argon2Verify } from "@node-rs/argon2";
+import { decryptSecret, encryptSecret, shouldReencryptSecret } from "../../lib/field-encryption.js";
 import { consumeBackupCode, generateBackupCodes, hashBackupCodes } from "../../lib/mfa-backup.js";
 import { burnPasswordTiming } from "../../lib/password-timing.js";
 import { generateTotpSecret, totpKeyUri, verifyTotpStep } from "../auth/service.js";
@@ -25,6 +26,24 @@ export class PartnerPortalError extends Error {
     super(message);
     this.name = "PartnerPortalError";
   }
+}
+
+async function decryptPartnerMfa<T extends { id: string; mfaSecret: string | null }>(
+  master: MasterPrismaClient,
+  partner: T,
+): Promise<T> {
+  if (!partner.mfaSecret) return partner;
+  const context = `master:partner:${partner.id}:mfaSecret`;
+  const plaintext = decryptSecret(partner.mfaSecret, context);
+  if (shouldReencryptSecret(partner.mfaSecret)) {
+    const original = partner.mfaSecret;
+    const encrypted = encryptSecret(plaintext, context);
+    await master.partner.updateMany({
+      where: { id: partner.id, mfaSecret: original },
+      data: { mfaSecret: encrypted },
+    });
+  }
+  return { ...partner, mfaSecret: plaintext };
 }
 
 /**
@@ -102,7 +121,10 @@ export async function iniciarSetupMfaPartner(
     throw new PartnerPortalError(409, "El 2FA ya está activo");
   }
   const secret = generateTotpSecret();
-  await master.partner.update({ where: { id: partnerId }, data: { mfaSecret: secret } });
+  await master.partner.update({
+    where: { id: partnerId },
+    data: { mfaSecret: encryptSecret(secret, `master:partner:${partnerId}:mfaSecret`) },
+  });
   return { secret, otpauthUrl: totpKeyUri(partner.emailContacto, secret) };
 }
 
@@ -111,7 +133,8 @@ export async function activarMfaPartner(
   partnerId: string,
   code: string,
 ): Promise<{ backupCodes: string[] }> {
-  const partner = await master.partner.findUnique({ where: { id: partnerId } });
+  const stored = await master.partner.findUnique({ where: { id: partnerId } });
+  const partner = stored ? await decryptPartnerMfa(master, stored) : null;
   if (!partner?.mfaSecret) throw new PartnerPortalError(409, "No hay setup 2FA pendiente");
   const totpStep = verifyTotpStep(code, partner.mfaSecret);
   if (totpStep === null) {
@@ -134,7 +157,8 @@ export async function verificarMfaPartner(
   partnerId: string,
   code: string,
 ): Promise<void> {
-  const partner = await master.partner.findUnique({ where: { id: partnerId } });
+  const stored = await master.partner.findUnique({ where: { id: partnerId } });
+  const partner = stored ? await decryptPartnerMfa(master, stored) : null;
   if (!partner?.mfaSecret || !partner.mfaVerifiedAt) {
     throw new PartnerPortalError(409, "El partner no tiene 2FA activo");
   }

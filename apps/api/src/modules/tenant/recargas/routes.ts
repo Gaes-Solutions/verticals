@@ -1,6 +1,11 @@
 import { PERMISSIONS } from "@gaespos/permissions";
 import { COMPANIAS_V1, PROVEEDORES_V1 } from "@gaespos/recargas";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import {
+  decryptSecret,
+  encryptSecret,
+  shouldReencryptSecret,
+} from "../../../lib/field-encryption.js";
 import {
   type RecargaListQuery,
   proveedorCodigoParamSchema,
@@ -21,6 +26,8 @@ import {
 
 interface UpsertConfigInput {
   apiUrl?: string | undefined;
+  apiKey?: string | undefined;
+  webhookSecret?: string | undefined;
   apiKeyEncrypted?: string | undefined;
   webhookSecretEncrypted?: string | undefined;
   isPrimario?: boolean | undefined;
@@ -30,11 +37,52 @@ interface UpsertConfigInput {
   comisionProveedorPct?: number | undefined;
 }
 
-function buildUpsertConfigData(body: UpsertConfigInput): Record<string, unknown> {
+function configSecretContext(tenantSlug: string, proveedorCodigo: string, field: string): string {
+  return `tenant:${tenantSlug}:recargaProveedorConfig:${proveedorCodigo}:${field}`;
+}
+
+async function decryptStoredApiKey(
+  tenantPrisma: FastifyRequest["tenantPrisma"],
+  tenantSlug: string,
+  cfg: { id: string; proveedorCodigo: string; apiKeyEncrypted: string | null },
+): Promise<string | null> {
+  if (!cfg.apiKeyEncrypted) return null;
+  const context = configSecretContext(tenantSlug, cfg.proveedorCodigo, "apiKey");
+  const apiKey = decryptSecret(cfg.apiKeyEncrypted, context);
+  if (shouldReencryptSecret(cfg.apiKeyEncrypted)) {
+    await tenantPrisma.recargaProveedorConfig.updateMany({
+      where: { id: cfg.id, apiKeyEncrypted: cfg.apiKeyEncrypted },
+      data: { apiKeyEncrypted: encryptSecret(apiKey, context) },
+    });
+  }
+  return apiKey;
+}
+
+function buildUpsertConfigData(
+  body: UpsertConfigInput,
+  tenantSlug: string,
+  proveedorCodigo: string,
+): Record<string, unknown> {
+  const apiKey = body.apiKey ?? body.apiKeyEncrypted;
+  const webhookSecret = body.webhookSecret ?? body.webhookSecretEncrypted;
   return {
     ...(body.apiUrl ? { apiUrl: body.apiUrl } : {}),
-    ...(body.apiKeyEncrypted ? { apiKeyEncrypted: body.apiKeyEncrypted } : {}),
-    ...(body.webhookSecretEncrypted ? { webhookSecretEncrypted: body.webhookSecretEncrypted } : {}),
+    ...(apiKey
+      ? {
+          apiKeyEncrypted: encryptSecret(
+            apiKey,
+            configSecretContext(tenantSlug, proveedorCodigo, "apiKey"),
+          ),
+        }
+      : {}),
+    ...(webhookSecret
+      ? {
+          webhookSecretEncrypted: encryptSecret(
+            webhookSecret,
+            configSecretContext(tenantSlug, proveedorCodigo, "webhookSecret"),
+          ),
+        }
+      : {}),
     ...(body.isPrimario !== undefined ? { isPrimario: body.isPrimario } : {}),
     ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
     ...(body.saldoPrefondeado ? { saldoPrefondeado: body.saldoPrefondeado } : {}),
@@ -125,7 +173,7 @@ const recargasRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.RECARGAS_CONFIGURAR);
     const { codigo } = proveedorCodigoParamSchema.parse(req.params);
     const body = proveedorConfigUpsertSchema.parse(req.body);
-    const data = buildUpsertConfigData(body);
+    const data = buildUpsertConfigData(body, req.tenantSlug, codigo);
     const cfg = await req.tenantPrisma.recargaProveedorConfig.upsert({
       where: { proveedorCodigo: codigo },
       create: { proveedorCodigo: codigo, ...data },
@@ -195,10 +243,11 @@ const recargasRoutes: FastifyPluginAsync = async (app) => {
       });
     }
 
+    const apiKey = await decryptStoredApiKey(req.tenantPrisma, req.tenantSlug, cfg);
     const provider = app.recargaProviderFactory({
       proveedorCodigo: cfg.proveedorCodigo,
       ...(cfg.apiUrl ? { apiUrl: cfg.apiUrl } : {}),
-      ...(cfg.apiKeyEncrypted ? { apiKey: cfg.apiKeyEncrypted } : {}),
+      ...(apiKey ? { apiKey } : {}),
       ...(cfg.comisionProveedorPct !== null
         ? { comisionProveedorPct: Number(cfg.comisionProveedorPct.toString()) }
         : {}),

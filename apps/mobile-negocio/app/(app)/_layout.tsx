@@ -51,6 +51,8 @@ export default function AppLayout() {
       {/* Rutas fuera de la barra (se abren desde el Menú) */}
       <Tabs.Screen name="inventario" options={{ ...hidden, title: "Inventario" }} />
       <Tabs.Screen name="productos" options={{ ...hidden, title: "Productos" }} />
+      <Tabs.Screen name="fotos" options={{ ...hidden, title: "Fotos de productos" }} />
+      <Tabs.Screen name="etiquetas" options={{ ...hidden, title: "Etiquetas y códigos" }} />
       <Tabs.Screen name="reportes" options={{ ...hidden, title: "Reportes" }} />
       <Tabs.Screen name="pedidos" options={{ ...hidden, title: "Pedidos" }} />
       <Tabs.Screen name="clientes" options={{ ...hidden, title: "Clientes" }} />
@@ -66,7 +68,10 @@ export default function AppLayout() {
       <Tabs.Screen name="seguridad" options={{ ...hidden, title: "Seguridad" }} />
       <Tabs.Screen name="configuracion" options={{ ...hidden, title: "Configuración" }} />
       <Tabs.Screen name="kioskos" options={{ ...hidden, title: "Kioskos de precios" }} />
+      <Tabs.Screen name="kiosko-media" options={{ ...hidden, title: "Anuncios de kiosko" }} />
       <Tabs.Screen name="cxc" options={{ ...hidden, title: "Cuentas por cobrar" }} />
+      <Tabs.Screen name="cobros" options={{ ...hidden, title: "Cobros / Links" }} />
+      <Tabs.Screen name="ayuda" options={{ ...hidden, title: "Ayuda" }} />
       <Tabs.Screen name="clientes-b2b" options={{ ...hidden, title: "Clientes B2B" }} />
       <Tabs.Screen name="tienda" options={{ ...hidden, title: "Tienda" }} />
       <Tabs.Screen name="resenas" options={{ ...hidden, title: "Reseñas" }} />

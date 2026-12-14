@@ -26,6 +26,7 @@ export function makeTestConfig(overrides: Partial<Config> = {}): Config {
   }
   return {
     NODE_ENV: "test",
+    APP_DATA_ENCRYPTION_LEGACY_MODE: "allow",
     HOST: "127.0.0.1",
     PORT: 0,
     LOG_LEVEL: "fatal",
@@ -53,6 +54,7 @@ export function makeTestConfig(overrides: Partial<Config> = {}): Config {
     INCIDENT_AUDITOR_INTERVAL_MIN: 5,
     INCIDENT_ALERT_COOLDOWN_MIN: 30,
     PUBLIC_BASE_URL: "http://localhost:3000",
+    WEB_ADMIN_URL: "https://app.angaes.com",
     ...overrides,
   };
 }
@@ -191,6 +193,20 @@ export async function createTenantUser(
       roles: { create: [{ rolId: rol.id }] },
     },
   });
+  // Los endpoints tenant operativos requieren asignación explícita de sucursal.
+  // Las pruebas parten del comportamiento habitual del flujo de alta: empleado
+  // nuevo en la sucursal principal; los casos cross-sucursal pueden cambiarlo.
+  if (opts.rolCodigo !== "dueno") {
+    const sucursalDefault = await client.sucursal.findFirst({
+      where: { isDefault: true },
+      select: { id: true },
+    });
+    if (sucursalDefault) {
+      await client.usuarioSucursal.create({
+        data: { usuarioId: usuario.id, sucursalId: sucursalDefault.id, isPrimary: true },
+      });
+    }
+  }
   // El login real ya no pide el negocio: lo resuelve por el correo contra este
   // índice. Un usuario de prueba que no esté aquí no podría entrar.
   const tenant = await masterPrisma.tenant.findUnique({

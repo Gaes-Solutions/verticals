@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, loadToken, puede, setPermisos, setToken } from "../src/lib/api.js";
 
 const reload = vi.fn();
+const dispatchEvent = vi.fn();
 beforeEach(() => {
   const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
@@ -9,8 +10,9 @@ beforeEach(() => {
     setItem: (key: string, value: string) => storage.set(key, value),
     removeItem: (key: string) => storage.delete(key),
   });
-  vi.stubGlobal("window", { location: { reload } });
+  vi.stubGlobal("window", { location: { reload }, dispatchEvent });
   reload.mockReset();
+  dispatchEvent.mockReset();
   setToken(null);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -30,7 +32,7 @@ describe("POS API failures", () => {
       await expect(api("/t/ventas")).rejects.toThrow("servicio no está disponible");
     }
   });
-  it("clears token and cached permissions even if unauthorized body is HTML", async () => {
+  it("preserves the POS draft and asks for reauthentication on session expiry", async () => {
     setToken("a");
     setPermisos(["*"]);
     vi.stubGlobal(
@@ -38,9 +40,10 @@ describe("POS API failures", () => {
       vi.fn().mockResolvedValue(new Response("Unauthorized", { status: 401 })),
     );
     await expect(api("/t/sucursales")).rejects.toMatchObject({ status: 401 });
-    expect(loadToken()).toBeNull();
-    expect(puede("ventas.crear")).toBe(false);
-    expect(reload).toHaveBeenCalledTimes(1);
+    expect(loadToken()).toBe("a");
+    expect(puede("ventas.crear")).toBe(true);
+    expect(dispatchEvent).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
   });
   it("does not close a new session because an old request returns 401", async () => {
     setToken("a");

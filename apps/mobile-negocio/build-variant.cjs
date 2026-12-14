@@ -1,5 +1,7 @@
 const MOBILE_BUSINESS_API = {
-  staging: "https://verticals-staging.up.railway.app/api",
+  // The staging API service exposes routes at its root (unlike the production
+  // app.angaes.com reverse proxy, which mounts the API under /api).
+  staging: "https://verticals-staging.up.railway.app",
   production: "https://app.angaes.com/api",
 };
 

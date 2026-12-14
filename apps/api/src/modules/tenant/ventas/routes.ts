@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { PERMISSIONS, hasPermission } from "@gaespos/permissions";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import {
+  getRetailAccessScope,
+  scopedB2bClientWhere,
+  scopedB2cClientWhere,
+  scopedRetailWhere,
+} from "../retail-access-scope.js";
 import { z } from "zod";
 import { LISTA_MAYOREO_CODIGO, precioMayoreoDisponible } from "../listas-precios/mayoreo.js";
 import {
@@ -38,6 +44,29 @@ function buildVentaWhere(q: VentaListQuery): Record<string, unknown> {
 }
 
 const ventasRoutes: FastifyPluginAsync = async (app) => {
+  async function clienteVisibleParaVenta(
+    req: FastifyRequest,
+    scope: Awaited<ReturnType<typeof getRetailAccessScope>>,
+    clienteId?: string,
+    clienteB2bId?: string,
+  ): Promise<boolean> {
+    if (clienteId) {
+      const where = scope.sellerOnly
+        ? {
+            OR: [
+              { id: clienteId, isDefault: true },
+              scopedB2cClientWhere(scope, { id: clienteId }),
+            ],
+          }
+        : scopedB2cClientWhere(scope, { id: clienteId });
+      if (!(await req.tenantPrisma.cliente.findFirst({ where }))) return false;
+    }
+    if (clienteB2bId && !(await req.tenantPrisma.clienteB2b.findFirst({
+      where: scopedB2bClientWhere(scope, { id: clienteB2bId }),
+    }))) return false;
+    return true;
+  }
+
   app.post("/intentos/preparar", async (req) => {
     req.requirePerm(PERMISSIONS.VENTAS_CREAR);
     return { idempotencyKey: randomUUID() };
@@ -81,7 +110,8 @@ const ventasRoutes: FastifyPluginAsync = async (app) => {
   app.get("/", async (req) => {
     req.requirePerm(PERMISSIONS.VENTAS_LEER);
     const q = ventaListQuerySchema.parse(req.query);
-    const where = buildVentaWhere(q);
+    const scope = await getRetailAccessScope(req);
+    const where = scopedRetailWhere(scope, buildVentaWhere(q), { sellerField: "usuarioId" });
     const [total, items] = await Promise.all([
       req.tenantPrisma.venta.count({ where }),
       req.tenantPrisma.venta.findMany({
@@ -103,8 +133,9 @@ const ventasRoutes: FastifyPluginAsync = async (app) => {
   app.get("/:id", async (req, reply) => {
     req.requirePerm(PERMISSIONS.VENTAS_LEER);
     const { id } = ventaIdParamSchema.parse(req.params);
-    const venta = await req.tenantPrisma.venta.findUnique({
-      where: { id },
+    const scope = await getRetailAccessScope(req);
+    const venta = await req.tenantPrisma.venta.findFirst({
+      where: scopedRetailWhere(scope, { id }, { sellerField: "usuarioId" }),
       include: {
         sucursal: { select: { id: true, codigo: true, nombre: true } },
         caja: { select: { id: true, codigo: true, nombre: true } },
@@ -129,6 +160,17 @@ const ventasRoutes: FastifyPluginAsync = async (app) => {
   app.post("/", async (req, reply) => {
     req.requirePerm(PERMISSIONS.VENTAS_CREAR);
     const body = ventaCreateSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    const branch = await req.tenantPrisma.sucursal.findFirst({
+      where: scopedRetailWhere(scope, { id: body.sucursalId }, { branchField: "id", seller: false }),
+      select: { id: true },
+    });
+    if (!branch) {
+      return reply.code(403).send({ statusCode: 403, error: "Forbidden", message: "No tienes acceso a esta sucursal" });
+    }
+    if (!(await clienteVisibleParaVenta(req, scope, body.clienteId, body.clienteB2bId))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Cliente no encontrado" });
+    }
     const permiteDescuentoAlto = hasPermission(
       req.principal,
       PERMISSIONS.VENTAS_APLICAR_DESCUENTO_ALTO,
@@ -154,6 +196,17 @@ const ventasRoutes: FastifyPluginAsync = async (app) => {
   app.post("/preview", async (req, reply) => {
     req.requirePerm(PERMISSIONS.VENTAS_CREAR);
     const body = ventaPreviewSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    const branch = await req.tenantPrisma.sucursal.findFirst({
+      where: scopedRetailWhere(scope, { id: body.sucursalId }, { branchField: "id", seller: false }),
+      select: { id: true },
+    });
+    if (!branch) {
+      return reply.code(403).send({ statusCode: 403, error: "Forbidden", message: "No tienes acceso a esta sucursal" });
+    }
+    if (!(await clienteVisibleParaVenta(req, scope, body.clienteId, body.clienteB2bId))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Cliente no encontrado" });
+    }
     const permiteDescuentoAlto = hasPermission(
       req.principal,
       PERMISSIONS.VENTAS_APLICAR_DESCUENTO_ALTO,
@@ -179,6 +232,10 @@ const ventasRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.VENTAS_CREAR);
     const { id } = ventaIdParamSchema.parse(req.params);
     const body = ventaCobrarSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.venta.findFirst({ where: scopedRetailWhere(scope, { id }, { sellerField: "usuarioId" }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Venta no encontrada" });
+    }
     try {
       return await cobrarVenta(req.tenantPrisma, id, body);
     } catch (err) {
@@ -198,6 +255,10 @@ const ventasRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.VENTAS_CANCELAR);
     const { id } = ventaIdParamSchema.parse(req.params);
     const body = ventaCancelarSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.venta.findFirst({ where: scopedRetailWhere(scope, { id }, { sellerField: "usuarioId" }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Venta no encontrada" });
+    }
     try {
       await cancelarVenta(req.tenantPrisma, req.principal.userId, id, body.motivo);
       return reply.code(204).send();

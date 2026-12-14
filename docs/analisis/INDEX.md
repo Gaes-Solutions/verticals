@@ -2,6 +2,10 @@
 
 Los 10 análisis cerrados antes de tocar código. Cada uno cubre una dimensión del producto.
 
+## Guía actual de producto
+
+- [Vertical de tienda Retail](../vertical-tienda.md): alcance acordado para POS, inventario, tienda online y kioscos; roles, configuración y aceptación de piloto.
+
 ## Análisis migrados al repo ✅
 
 | #  | Análisis | Archivo repo | Memoria persistente origen |

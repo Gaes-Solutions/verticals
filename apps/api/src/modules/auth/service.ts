@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { type AdminUser, type MasterPrismaClient, masterPrisma } from "@gaespos/db";
 import { verify as verifyArgon2 } from "@node-rs/argon2";
 import { authenticator } from "otplib";
+import { decryptSecret, encryptSecret, shouldReencryptSecret } from "../../lib/field-encryption.js";
 import { consumeBackupCode, generateBackupCodes, hashBackupCodes } from "../../lib/mfa-backup.js";
 
 const REFRESH_TOKEN_BYTES = 48;
@@ -46,10 +47,37 @@ export async function setPendingMfaSecret(
   secret: string,
   client: MasterPrismaClient = masterPrisma,
 ): Promise<void> {
+  const storedSecret = encryptSecret(secret, `master:adminUser:${adminUserId}:mfaSecret`);
   await client.adminUser.update({
     where: { id: adminUserId },
-    data: { mfaSecret: secret, mfaVerifiedAt: null },
+    data: { mfaSecret: storedSecret, mfaVerifiedAt: null },
   });
+}
+
+async function decodeAdminMfa<T extends { id: string; mfaSecret: string | null }>(
+  admin: T,
+  client: MasterPrismaClient,
+): Promise<T> {
+  if (!admin.mfaSecret) return admin;
+  const context = `master:adminUser:${admin.id}:mfaSecret`;
+  const plaintext = decryptSecret(admin.mfaSecret, context);
+  if (shouldReencryptSecret(admin.mfaSecret)) {
+    const original = admin.mfaSecret;
+    const encrypted = encryptSecret(plaintext, context);
+    await client.adminUser.updateMany({
+      where: { id: admin.id, mfaSecret: original },
+      data: { mfaSecret: encrypted },
+    });
+  }
+  return { ...admin, mfaSecret: plaintext };
+}
+
+export async function loadAdminMfaById(
+  adminUserId: string,
+  client: MasterPrismaClient = masterPrisma,
+): Promise<AdminUser | null> {
+  const admin = await client.adminUser.findUnique({ where: { id: adminUserId } });
+  return admin ? decodeAdminMfa(admin, client) : null;
 }
 
 export async function markMfaVerified(
@@ -124,9 +152,10 @@ export async function findActiveAdminByEmail(
   email: string,
   client: MasterPrismaClient = masterPrisma,
 ): Promise<AdminUser | null> {
-  return client.adminUser.findFirst({
+  const admin = await client.adminUser.findFirst({
     where: { email: email.toLowerCase(), active: true },
   });
+  return admin ? decodeAdminMfa(admin, client) : null;
 }
 
 export interface CreateRefreshTokenInput {

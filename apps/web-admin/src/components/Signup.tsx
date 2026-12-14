@@ -1,11 +1,14 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
 import {
   ApiError,
   type PlanPublico,
   planesPublicos,
+  reenviarVerificacionDueno,
   signupTenant,
+  verificarCorreoDueno,
   verticalesActivas,
 } from "../lib/api.js";
+import { ownerEmailVerificationTokenFromHash } from "../lib/owner-email-verification.js";
 import { FormField as Campo } from "./FormField.js";
 
 const VERTICALES: { value: string; label: string }[] = [
@@ -43,7 +46,20 @@ export function Signup({ onVolver }: { onVolver: () => void }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [creado, setCreado] = useState<{ slug: string; trialEndsAt: string | null } | null>(null);
+  const tokenDesdeEnlace = ownerEmailVerificationTokenFromHash(window.location.hash) ?? "";
+  const [confirmacion, setConfirmacion] = useState<{
+    slug: string;
+    email: string;
+    emailSent: boolean;
+    verified: boolean;
+  } | null>(() =>
+    tokenDesdeEnlace ? { slug: "", email: "", emailSent: true, verified: false } : null,
+  );
+  const [tokenVerificacion] = useState(tokenDesdeEnlace);
+  const [verificationError, setVerificationError] = useState<string | null>(null);
+  const [verificationBusy, setVerificationBusy] = useState(false);
+  const [resendMessage, setResendMessage] = useState<string | null>(null);
+  const [resendOpen, setResendOpen] = useState(() => !tokenDesdeEnlace);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: el contador permite volver a solicitar el mismo catálogo sin perder el formulario
   useEffect(() => {
@@ -94,7 +110,7 @@ export function Signup({ onVolver }: { onVolver: () => void }) {
         adminPassword: password,
         billingEmail: email,
       });
-      setCreado({ slug: res.tenant.slug, trialEndsAt: res.tenant.trialEndsAt });
+      setConfirmacion({ slug: res.tenant.slug, email, emailSent: res.emailSent, verified: false });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "No se pudo crear la cuenta");
     } finally {
@@ -102,24 +118,141 @@ export function Signup({ onVolver }: { onVolver: () => void }) {
     }
   }
 
-  if (creado) {
+  const confirmarCorreo = useCallback(async () => {
+    setVerificationError(null);
+    setVerificationBusy(true);
+    if (tokenDesdeEnlace) {
+      // Clear the fragment from the address bar/history before POSTing the token.
+      window.history.replaceState({}, "", window.location.pathname + window.location.search);
+    }
+    try {
+      await verificarCorreoDueno(tokenVerificacion.trim());
+      setConfirmacion((actual) => (actual ? { ...actual, verified: true } : actual));
+    } catch (err) {
+      setVerificationError(
+        err instanceof ApiError ? err.message : "No se pudo confirmar el correo",
+      );
+    } finally {
+      setVerificationBusy(false);
+    }
+  }, [tokenDesdeEnlace, tokenVerificacion]);
+
+  async function reenviarCorreo() {
+    setVerificationError(null);
+    setResendMessage(null);
+    setVerificationBusy(true);
+    try {
+      const result = await reenviarVerificacionDueno({
+        tenantSlug: confirmacion?.slug ?? "",
+        email: confirmacion?.email ?? "",
+      });
+      setResendMessage(result.message);
+    } catch (err) {
+      setVerificationError(
+        err instanceof ApiError ? err.message : "No se pudo solicitar otro enlace",
+      );
+    } finally {
+      setVerificationBusy(false);
+    }
+  }
+
+  if (confirmacion) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
-        <div className="w-full max-w-md rounded-2xl bg-white p-8 text-center shadow-xl">
-          <h1 className="mb-2 text-2xl font-bold text-slate-800">¡Cuenta creada! 🎉</h1>
-          <p className="mb-1 text-slate-600">
-            Tu negocio <span className="font-semibold">{creado.slug}</span> está listo.
-          </p>
-          <p className="mb-6 text-sm text-slate-500">
-            Inicia sesión con tu correo y contraseña para empezar.
-          </p>
-          <button
-            type="button"
-            onClick={onVolver}
-            className="w-full rounded-lg bg-brand py-2.5 font-semibold text-white hover:bg-brand-dark"
-          >
-            Iniciar sesión
-          </button>
+        <div className="w-full max-w-md space-y-4 rounded-2xl bg-white p-8 text-center shadow-xl">
+          {confirmacion.verified ? (
+            <>
+              <h1 className="mb-2 text-2xl font-bold text-slate-800">Correo confirmado</h1>
+              <p className="mb-6 text-sm text-slate-500">
+                Tu cuenta de dueño ya está activa. Inicia sesión con el correo y contraseña que
+                registraste.
+              </p>
+              <button
+                type="button"
+                onClick={onVolver}
+                className="w-full rounded-lg bg-brand py-2.5 font-semibold text-white hover:bg-brand-dark"
+              >
+                Iniciar sesión
+              </button>
+            </>
+          ) : (
+            <>
+              <h1 className="mb-2 text-2xl font-bold text-slate-800">Confirma tu correo</h1>
+              <p className="text-sm text-slate-500">
+                {confirmacion.emailSent
+                  ? `Enviamos un enlace${confirmacion.email ? ` a ${confirmacion.email}` : ""}. Ábrelo para activar la cuenta.`
+                  : "La cuenta quedó pendiente. Puedes solicitar que reenviemos el enlace."}
+              </p>
+              {confirmacion.emailSent && tokenVerificacion && (
+                <button
+                  type="button"
+                  disabled={verificationBusy}
+                  onClick={() => void confirmarCorreo()}
+                  className="w-full rounded-lg bg-brand py-2.5 font-semibold text-white hover:bg-brand-dark disabled:opacity-50"
+                >
+                  {verificationBusy ? "Confirmando…" : "Confirmar correo y activar cuenta"}
+                </button>
+              )}
+              {resendOpen ? (
+                <div className="space-y-3 text-left">
+                  <label className="block text-sm font-medium text-slate-700">
+                    Identificador del negocio
+                    <input
+                      value={confirmacion.slug}
+                      onChange={(event) =>
+                        setConfirmacion((actual) =>
+                          actual ? { ...actual, slug: event.target.value } : actual,
+                        )
+                      }
+                      className="gx-input mt-1"
+                      autoComplete="organization"
+                    />
+                  </label>
+                  <label className="block text-sm font-medium text-slate-700">
+                    Correo registrado
+                    <input
+                      type="email"
+                      value={confirmacion.email}
+                      onChange={(event) =>
+                        setConfirmacion((actual) =>
+                          actual ? { ...actual, email: event.target.value } : actual,
+                        )
+                      }
+                      className="gx-input mt-1"
+                      autoComplete="email"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={verificationBusy || !confirmacion.slug || !confirmacion.email}
+                    onClick={() => void reenviarCorreo()}
+                    className="w-full rounded-lg border border-brand/40 px-4 py-2 font-semibold text-brand disabled:opacity-50"
+                  >
+                    {verificationBusy ? "Enviando…" : "Reenviar confirmación"}
+                  </button>
+                  {resendMessage && (
+                    <output className="text-sm text-slate-500">{resendMessage}</output>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setResendOpen(true)}
+                  className="text-sm text-brand underline"
+                >
+                  No recibí el correo
+                </button>
+              )}
+              {verificationError && (
+                <p role="alert" className="text-sm text-danger">
+                  {verificationError}
+                </p>
+              )}
+              <button type="button" onClick={onVolver} className="text-sm text-brand underline">
+                Volver al inicio de sesión
+              </button>
+            </>
+          )}
         </div>
       </div>
     );

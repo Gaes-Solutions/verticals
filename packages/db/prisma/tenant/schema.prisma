@@ -147,6 +147,7 @@ model Usuario {
   apellidos           String?
   telefono            String?
   mfaEnabled          Boolean     @default(false) @map("mfa_enabled")
+  /// Encrypted with APP_DATA_ENCRYPTION_KEYS (enc:v1); legacy plaintext is migrated on MFA use.
   mfaSecret           String?     @map("mfa_secret")
   mfaVerifiedAt       DateTime?   @map("mfa_verified_at")
   mfaBackupCodes      String[]    @default([]) @map("mfa_backup_codes")
@@ -2310,7 +2311,9 @@ model RecargaProveedorConfig {
   id                     String                 @id @default(cuid())
   proveedorCodigo        RecargaProveedorCodigo @unique @map("proveedor_codigo")
   apiUrl                 String?                @map("api_url")
+  /// Encrypted with APP_DATA_ENCRYPTION_KEYS (enc:v1); legacy plaintext is migrated on use.
   apiKeyEncrypted        String?                @map("api_key_encrypted")
+  /// Encrypted with APP_DATA_ENCRYPTION_KEYS (enc:v1).
   webhookSecretEncrypted String?                @map("webhook_secret_encrypted")
   isPrimario             Boolean                @default(false) @map("is_primario")
   isActive               Boolean                @default(true) @map("is_active")

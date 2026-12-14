@@ -17,9 +17,17 @@ interface Grupo {
 
 const GRUPOS: Grupo[] = [
   {
+    titulo: "Inicio",
+    items: [
+      { perm: "configuracion.leer", icon: "rocket", label: "Guía de inicio", to: "/(app)/guia" },
+      { perm: "*", icon: "help-circle", label: "Ayuda", to: "/(app)/ayuda" },
+    ],
+  },
+  {
     titulo: "Operación",
     items: [
       { perm: "ventas.crear", icon: "cart", label: "Cobrar", to: "/(app)/cobrar" },
+      { perm: "ventas.leer", icon: "link", label: "Cobros / Links", to: "/(app)/cobros" },
       { perm: "ventas.leer", icon: "receipt", label: "Ventas", to: "/(app)/ventas" },
       { perm: "pedidos.leer", icon: "cube", label: "Pedidos", to: "/(app)/pedidos" },
       {
@@ -37,6 +45,18 @@ const GRUPOS: Grupo[] = [
     titulo: "Catálogo e inventario",
     items: [
       { perm: "productos.leer", icon: "pricetags", label: "Productos", to: "/(app)/productos" },
+      {
+        perm: "productos.actualizar",
+        icon: "image",
+        label: "Fotos de productos",
+        to: "/(app)/fotos",
+      },
+      {
+        perm: "productos.leer",
+        icon: "pricetag",
+        label: "Etiquetas y códigos",
+        to: "/(app)/etiquetas",
+      },
       { perm: "inventario.leer", icon: "cube", label: "Inventario", to: "/(app)/inventario" },
       { perm: "precios.leer", icon: "cash", label: "Precios", to: "/(app)/precios" },
       { perm: "compras_oc.leer", icon: "cart", label: "Compras", to: "/(app)/compras" },
@@ -110,6 +130,12 @@ const GRUPOS: Grupo[] = [
         to: "/(app)/configuracion",
       },
       { perm: "configuracion.leer", icon: "tv", label: "Kioskos", to: "/(app)/kioskos" },
+      {
+        perm: "configuracion.leer",
+        icon: "images",
+        label: "Anuncios de kiosko",
+        to: "/(app)/kiosko-media",
+      },
     ],
   },
   {

@@ -1,5 +1,5 @@
 import { getTenantClient } from "@gaespos/db";
-import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { buildTenantPrincipal, loadTenantUserById } from "../auth-tenant/service.js";
 import { estadoConnect, iniciarOnboardingConnect } from "./connect-service.js";
@@ -7,7 +7,9 @@ import {
   changePlanSchema,
   couponApplySchema,
   loginAdminTenantSchema,
+  ownerEmailVerificationSchema,
   paymentMethodSchema,
+  resendOwnerEmailVerificationSchema,
   signupSchema,
   webhookSchema,
 } from "./schemas.js";
@@ -24,8 +26,10 @@ import {
   loginAdminTenant,
   procesarWebhookPagoMock,
   recuperarPagoInvoice,
+  reenviarVerificacionCorreoDueno,
   setMockChargeFailures,
   signupPublico,
+  verificarCorreoDueno,
 } from "./service.js";
 import { stripePublishableKey } from "./stripe.js";
 
@@ -65,6 +69,29 @@ function tenantIdFrom(req: FastifyRequest): string {
   return req.billingTenantId;
 }
 
+async function enviarCorreoVerificacionDueno(
+  app: FastifyInstance,
+  email: string,
+  token: string,
+): Promise<boolean> {
+  try {
+    const webAdminLink = new URL(app.webAdminUrl);
+    webAdminLink.hash = new URLSearchParams({ verificarCorreo: token }).toString();
+    const link = webAdminLink.toString();
+    const result = await app.emailProviderFactory().enviar({
+      para: email,
+      asunto: "Confirma el correo de tu negocio",
+      html: `<p>Confirma que controlas este correo para activar la cuenta del dueño.</p><p><a href="${link}">Confirmar correo</a></p><p>Si no solicitaste esta cuenta, ignora este mensaje.</p>`,
+      texto: `Confirma el correo de tu negocio abriendo este enlace: ${link}\n\nSi no solicitaste esta cuenta, ignora este mensaje.`,
+    });
+    return result.aceptado;
+  } catch {
+    // Keep pending signups recoverable through the resend endpoint. Never log
+    // addresses or verification tokens from this security-sensitive flow.
+    return false;
+  }
+}
+
 /**
  * Rutas públicas: signup self-serve + login admin tenant.
  */
@@ -99,17 +126,23 @@ export const billingPublicRoutes: FastifyPluginAsync = async (app) => {
         });
       }
       try {
-        const result = await signupPublico(app.masterPrisma, body);
-        const accessToken = await reply.jwtSign({
-          sub: result.admin.id,
-          email: result.admin.email,
-          tenantId: result.tenant.id,
-          tenantSlug: result.tenant.slug,
-          roleAdmin: result.admin.roleAdmin,
-          kind: "admin_tenant",
+        const result = await signupPublico(app.masterPrisma, body, {
+          requireOwnerEmailVerification: true,
         });
+        if (!result.ownerEmailVerificationToken) {
+          throw new Error("Missing owner email verification token");
+        }
+        const emailSent = await enviarCorreoVerificacionDueno(
+          app,
+          body.adminEmail,
+          result.ownerEmailVerificationToken,
+        );
         return reply.code(201).send({
-          accessToken,
+          verificationRequired: true,
+          emailSent,
+          message: emailSent
+            ? "Te enviamos un enlace para confirmar tu correo y activar la cuenta."
+            : "Tu cuenta está pendiente de confirmación. Solicita que reenviemos el enlace.",
           tenant: {
             id: result.tenant.id,
             slug: result.tenant.slug,
@@ -129,6 +162,44 @@ export const billingPublicRoutes: FastifyPluginAsync = async (app) => {
         if (handleErr(reply, err)) return;
         throw err;
       }
+    },
+  );
+
+  app.post(
+    "/auth/signup/verify-email",
+    { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const { token } = ownerEmailVerificationSchema.parse(req.body);
+      try {
+        const verified = await verificarCorreoDueno(app.masterPrisma, token);
+        if (!verified) {
+          return reply.code(400).send({
+            statusCode: 400,
+            error: "Bad Request",
+            message: "El enlace no es válido, ya se usó o expiró. Solicita uno nuevo.",
+          });
+        }
+        return { verified: true, message: "Correo confirmado. Ya puedes iniciar sesión." };
+      } catch (err) {
+        if (handleErr(reply, err)) return;
+        throw err;
+      }
+    },
+  );
+
+  app.post(
+    "/auth/signup/resend-verification",
+    { config: { rateLimit: { max: 5, timeWindow: "10 minutes" } } },
+    async (req) => {
+      const body = resendOwnerEmailVerificationSchema.parse(req.body);
+      const token = await reenviarVerificacionCorreoDueno(app.masterPrisma, body);
+      if (token) await enviarCorreoVerificacionDueno(app, body.email, token);
+      // Same response for pending, unknown, and already verified addresses.
+      return {
+        accepted: true,
+        message:
+          "Si hay una cuenta pendiente con esos datos, procesaremos la confirmación o enviaremos un nuevo enlace.",
+      };
     },
   );
 

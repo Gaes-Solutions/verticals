@@ -219,10 +219,26 @@ export interface SignupInput {
   adminPassword: string;
   billingEmail: string;
 }
-export function signupTenant(
-  input: SignupInput,
-): Promise<{ tenant: { slug: string; name: string; trialEndsAt: string | null } }> {
+export function signupTenant(input: SignupInput): Promise<{
+  verificationRequired: true;
+  emailSent: boolean;
+  message: string;
+  tenant: { slug: string; name: string; trialEndsAt: string | null };
+}> {
   return api("/auth/signup", { auth: false, body: input });
+}
+
+export function verificarCorreoDueno(
+  token: string,
+): Promise<{ verified: boolean; message: string }> {
+  return api("/auth/signup/verify-email", { auth: false, method: "POST", body: { token } });
+}
+
+export function reenviarVerificacionDueno(input: {
+  tenantSlug: string;
+  email: string;
+}): Promise<{ accepted: boolean; message: string }> {
+  return api("/auth/signup/resend-verification", { auth: false, method: "POST", body: input });
 }
 
 /** Giros que atiende la plataforma: el registro solo ofrece estos. */

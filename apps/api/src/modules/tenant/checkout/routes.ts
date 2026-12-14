@@ -15,6 +15,7 @@ import {
   procesarWebhookPago,
 } from "./service.js";
 import { verificarPedidoStripe } from "./stripe-verification.js";
+import { canUseBranches, getRetailAccessScope } from "../retail-access-scope.js";
 
 /**
  * Tras confirmarse el pago: intenta la auto-guía y manda push de pago_confirmado
@@ -209,6 +210,12 @@ const checkoutRoutes: FastifyPluginAsync = async (app) => {
         req.requirePerm(PERMISSIONS.ECOMMERCE_PEDIDOS_GESTIONAR);
       }
       const body = iniciarCheckoutSchema.parse(req.body);
+      if (!requirePublicStore && body.sucursalPickupId) {
+        const scope = await getRetailAccessScope(req);
+        if (!canUseBranches(scope, [body.sucursalPickupId])) {
+          return reply.code(403).send({ statusCode: 403, error: "Forbidden", message: "Sucursal fuera de tu alcance" });
+        }
+      }
       // Cash at pickup never constructs an online provider or enables mock payments.
       const provider =
         body.metodoPago === "cod" ? null : resolverProvider(app, body.proveedorPago, reply);

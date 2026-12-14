@@ -1,12 +1,15 @@
 import { PERMISSIONS } from "@gaespos/permissions";
 import type { FastifyPluginAsync } from "fastify";
 import { stripUndefined } from "../../../lib/strip-undefined.js";
+import { getRetailAccessScope, scopedRetailWhere } from "../retail-access-scope.js";
 import { sucursalCreateSchema, sucursalIdParamSchema, sucursalUpdateSchema } from "./schemas.js";
 
 const sucursalesRoutes: FastifyPluginAsync = async (app) => {
   app.get("/", async (req) => {
     req.requirePerm(PERMISSIONS.SUCURSALES_LEER);
+    const scope = await getRetailAccessScope(req);
     const items = await req.tenantPrisma.sucursal.findMany({
+      where: scope.owner ? {} : { id: { in: scope.branchIds } },
       orderBy: [{ isDefault: "desc" }, { codigo: "asc" }],
     });
     return items;
@@ -19,8 +22,13 @@ const sucursalesRoutes: FastifyPluginAsync = async (app) => {
       PERMISSIONS.INVENTARIO_LEER,
       PERMISSIONS.COMPRAS_OC_LEER,
     ]);
+    const scope = await getRetailAccessScope(req);
     return req.tenantPrisma.sucursal.findMany({
-      where: { isActive: true, archivedAt: null },
+      where: {
+        isActive: true,
+        archivedAt: null,
+        ...(scope.owner ? {} : { id: { in: scope.branchIds } }),
+      },
       select: { id: true, codigo: true, nombre: true, isDefault: true },
       orderBy: [{ isDefault: "desc" }, { codigo: "asc" }],
     });
@@ -29,7 +37,10 @@ const sucursalesRoutes: FastifyPluginAsync = async (app) => {
   app.get("/:id", async (req, reply) => {
     req.requirePerm(PERMISSIONS.SUCURSALES_LEER);
     const params = sucursalIdParamSchema.parse(req.params);
-    const item = await req.tenantPrisma.sucursal.findUnique({ where: { id: params.id } });
+    const scope = await getRetailAccessScope(req);
+    const item = await req.tenantPrisma.sucursal.findFirst({
+      where: scopedRetailWhere(scope, { id: params.id }, { branchField: "id", seller: false }),
+    });
     if (!item) {
       return reply.code(404).send({
         statusCode: 404,
@@ -49,10 +60,14 @@ const sucursalesRoutes: FastifyPluginAsync = async (app) => {
     return reply.code(201).send(created);
   });
 
-  app.patch("/:id", async (req) => {
+  app.patch("/:id", async (req, reply) => {
     req.requirePerm(PERMISSIONS.SUCURSALES_ACTUALIZAR);
     const params = sucursalIdParamSchema.parse(req.params);
     const body = sucursalUpdateSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.sucursal.findFirst({ where: scopedRetailWhere(scope, { id: params.id }, { branchField: "id", seller: false }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Sucursal no encontrada" });
+    }
     const updated = await req.tenantPrisma.sucursal.update({
       where: { id: params.id },
       data: stripUndefined(body) as Parameters<typeof req.tenantPrisma.sucursal.update>[0]["data"],

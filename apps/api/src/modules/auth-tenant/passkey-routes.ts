@@ -112,7 +112,7 @@ async function retarSegundoFactor(
   principal: { id: string; email: string },
   tenantSlug: string,
 ) {
-  const mfa = await loadTenantUserMfa(tenantPrisma, { id: principal.id });
+  const mfa = await loadTenantUserMfa(tenantPrisma, { id: principal.id }, tenantSlug);
   const enrolado = Boolean(mfa?.mfaEnabled && mfa.mfaSecret && mfa.mfaVerifiedAt);
   const mfaToken = await reply.jwtSign(
     { sub: principal.id, email: principal.email, tenantSlug, kind: "tenant_mfa" },
@@ -213,7 +213,7 @@ const passkeyRoutes: FastifyPluginAsync = async (app) => {
       if (!u || !(await verifyPassword(password, u.passwordHash))) {
         return unauthorized(reply, "Contraseña incorrecta");
       }
-      const mfa = await loadTenantUserMfa(tenantPrisma, { id: usuarioId });
+      const mfa = await loadTenantUserMfa(tenantPrisma, { id: usuarioId }, tenantSlug);
       if (mfa?.mfaEnabled && mfa.mfaSecret && mfa.mfaVerifiedAt) {
         const totpStep = totp ? verifyTenantTotpStep(totp, mfa.mfaSecret) : null;
         const totpOk =

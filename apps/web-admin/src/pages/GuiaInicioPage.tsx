@@ -149,6 +149,18 @@ const PASOS_MAYOREO: Paso[] = [
     opcional: true,
   },
   {
+    key: "kiosko",
+    etapa: "4. Canales de venta",
+    titulo: "Configura el kiosco de precios",
+    descripcion:
+      "Si usarás una tablet en tienda, regístrala en su sucursal y comprueba que escanee productos y muestre el precio correcto.",
+    accion: "Abrir Kioscos, crear el dispositivo, vincularlo a una sucursal y probar un escaneo.",
+    resultado: "La tablet queda vinculada y puedes revocar su acceso desde este panel.",
+    seccion: "kioskos",
+    perm: "configuracion.leer",
+    opcional: true,
+  },
+  {
     key: "primeraVenta",
     etapa: "5. Primera venta",
     titulo: "Haz tu primera venta",

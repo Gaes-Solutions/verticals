@@ -10,7 +10,7 @@ describe("mobile business app build variants", () => {
   it("defaults local and preview builds to an isolated staging identity and API", () => {
     expect(mobileBusinessBuildConfig(undefined)).toEqual({
       variant: "staging",
-      apiUrl: "https://verticals-staging.up.railway.app/api",
+      apiUrl: "https://verticals-staging.up.railway.app",
       name: "GaesSoft Negocio (Pruebas)",
       scheme: "gaessoft-negocio-staging",
       package: "com.gaessoft.negocio.staging",
@@ -32,7 +32,7 @@ describe("mobile business app build variants", () => {
       "no coincide con el perfil staging",
     );
     expect(() =>
-      mobileBusinessBuildConfig("production", "https://verticals-staging.up.railway.app/api"),
+      mobileBusinessBuildConfig("production", "https://verticals-staging.up.railway.app"),
     ).toThrow("no coincide con el perfil production");
   });
 
@@ -44,7 +44,7 @@ describe("mobile business app build variants", () => {
     for (const profile of ["development", "preview"]) {
       expect(eas.build[profile].env.APP_VARIANT).toBe("staging");
       expect(eas.build[profile].env.EXPO_PUBLIC_API_URL).toBe(
-        "https://verticals-staging.up.railway.app/api",
+        "https://verticals-staging.up.railway.app",
       );
     }
     expect(eas.build.production.env.APP_VARIANT).toBe("production");
@@ -54,7 +54,7 @@ describe("mobile business app build variants", () => {
   it("loads both variants through Expo's real config resolver", () => {
     const project = process.cwd();
     for (const [variant, apiUrl, packageName] of [
-      ["staging", "https://verticals-staging.up.railway.app/api", "com.gaessoft.negocio.staging"],
+      ["staging", "https://verticals-staging.up.railway.app", "com.gaessoft.negocio.staging"],
       ["production", "https://app.angaes.com/api", "com.gaessoft.negocio"],
     ]) {
       const output = execFileSync(
@@ -96,7 +96,7 @@ describe("mobile business app build variants", () => {
           env: {
             ...process.env,
             APP_VARIANT: "staging",
-            EXPO_PUBLIC_API_URL: "https://verticals-staging.up.railway.app/api",
+            EXPO_PUBLIC_API_URL: "https://verticals-staging.up.railway.app",
             EXPO_NO_DOTENV: "1",
           },
         },

@@ -1,5 +1,6 @@
 import { PERMISSIONS } from "@gaespos/permissions";
 import type { FastifyPluginAsync } from "fastify";
+import { getRetailAccessScope, scopedRetailWhere } from "../retail-access-scope.js";
 import {
   type CorteListQuery,
   aperturaCreateSchema,
@@ -57,6 +58,10 @@ const cortesRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.CAJA_ABRIR);
     const { cajaId } = cajaIdParamSchema.parse(req.params);
     const body = aperturaCreateSchema.parse({ ...(req.body as object), cajaId });
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.caja.findFirst({ where: scopedRetailWhere(scope, { id: cajaId }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Caja no encontrada" });
+    }
     try {
       const result = await abrirCaja(req.tenantPrisma, {
         cajaId,
@@ -75,6 +80,10 @@ const cortesRoutes: FastifyPluginAsync = async (app) => {
   app.get("/cajas/:cajaId/apertura-actual", async (req, reply) => {
     req.requirePerm(PERMISSIONS.CORTE_CONSULTAR);
     const { cajaId } = cajaIdParamSchema.parse(req.params);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.caja.findFirst({ where: scopedRetailWhere(scope, { id: cajaId }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Caja no encontrada" });
+    }
     const apertura = await findAperturaActiva(req.tenantPrisma, cajaId);
     if (!apertura) {
       return reply.code(404).send({
@@ -89,6 +98,12 @@ const cortesRoutes: FastifyPluginAsync = async (app) => {
   app.post("/caja-movimientos", async (req, reply) => {
     req.requirePerm(PERMISSIONS.CAJA_MOVIMIENTO_CREAR);
     const body = cajaMovimientoCreateSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.cajaApertura.findFirst({
+      where: scopedRetailWhere(scope, { id: body.aperturaId }),
+    }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Apertura no encontrada" });
+    }
     try {
       const result = await registrarMovimiento(req.tenantPrisma, req.principal.userId, {
         aperturaId: body.aperturaId,
@@ -108,7 +123,8 @@ const cortesRoutes: FastifyPluginAsync = async (app) => {
   app.get("/cortes", async (req) => {
     req.requirePerm(PERMISSIONS.CORTE_CONSULTAR);
     const q = corteListQuerySchema.parse(req.query);
-    const where = buildCorteWhere(q);
+    const scope = await getRetailAccessScope(req);
+    const where = scopedRetailWhere(scope, buildCorteWhere(q), { branchRelation: "apertura", seller: false });
     const [total, items] = await Promise.all([
       req.tenantPrisma.corte.count({ where }),
       req.tenantPrisma.corte.findMany({
@@ -134,8 +150,9 @@ const cortesRoutes: FastifyPluginAsync = async (app) => {
   app.get("/cortes/:id", async (req, reply) => {
     req.requirePerm(PERMISSIONS.CORTE_CONSULTAR);
     const { id } = corteIdParamSchema.parse(req.params);
-    const corte = await req.tenantPrisma.corte.findUnique({
-      where: { id },
+    const scope = await getRetailAccessScope(req);
+    const corte = await req.tenantPrisma.corte.findFirst({
+      where: scopedRetailWhere(scope, { id }, { branchRelation: "apertura", seller: false }),
       include: {
         apertura: {
           include: {
@@ -158,6 +175,10 @@ const cortesRoutes: FastifyPluginAsync = async (app) => {
     const body = corteCreateSchema.parse(req.body);
     req.requirePerm(body.tipo === "Z" ? PERMISSIONS.CAJA_CERRAR : PERMISSIONS.CORTE_CONSULTAR);
     if (body.cerradaForzosa) req.requirePerm(PERMISSIONS.CAJA_CERRAR_FORZOSO);
+    const scope = await getRetailAccessScope(req);
+    if (!(await req.tenantPrisma.cajaApertura.findFirst({ where: scopedRetailWhere(scope, { id: body.aperturaId }) }))) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Apertura no encontrada" });
+    }
     try {
       const result = await crearCorte(req.tenantPrisma, req.principal.userId, body);
       return reply.code(201).send(result);

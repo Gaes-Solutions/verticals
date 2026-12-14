@@ -21,6 +21,7 @@ export class ApiError extends Error {
 }
 
 export function setToken(token: string | null): void {
+  sessionExpiryNoticeSent = false;
   if (token) localStorage.setItem("gaespos_pos_token", token);
   else {
     localStorage.removeItem("gaespos_pos_token");
@@ -34,6 +35,7 @@ export function loadToken(): string | null {
 
 // Permisos del usuario en sesión: la UI oculta lo que no puede hacer.
 const PERMISOS_KEY = "gaespos_pos_permisos";
+let sessionExpiryNoticeSent = false;
 
 export function setPermisos(permisos: string[]): void {
   localStorage.setItem(PERMISOS_KEY, JSON.stringify(permisos));
@@ -88,7 +90,7 @@ export async function api<T = unknown>(
         );
     }
     if (!res.ok) {
-      // token expirado/inválido en llamada autenticada → cerrar sesión y volver al login.
+      // Preserva la pantalla POS y el ticket montados mientras se reautentica.
       if (
         res.status === 401 &&
         opts.auth !== false &&
@@ -96,8 +98,10 @@ export async function api<T = unknown>(
         requestToken &&
         requestToken === `Bearer ${loadToken()}`
       ) {
-        setToken(null);
-        window.location.reload();
+        if (!sessionExpiryNoticeSent) {
+          sessionExpiryNoticeSent = true;
+          window.dispatchEvent(new CustomEvent("gaes-session-expired"));
+        }
       }
       const publicMessage =
         data && typeof data === "object" && "message" in data && typeof data.message === "string"

@@ -40,22 +40,42 @@ export const recargaDisputarSchema = z.object({
   motivo: z.string().min(3).max(500),
 });
 
-export const proveedorConfigUpsertSchema = z.object({
-  apiUrl: z
-    .string()
-    .url()
-    .refine(isSsrfSafeUrlSync, {
-      message: "apiUrl debe ser https y no apuntar a hosts internos/privados",
-    })
-    .optional(),
-  apiKeyEncrypted: z.string().min(8).max(500).optional(),
-  webhookSecretEncrypted: z.string().min(8).max(500).optional(),
-  isPrimario: z.boolean().optional(),
-  isActive: z.boolean().optional(),
-  saldoPrefondeado: positiveDecimalString.optional(),
-  saldoAlertaMinimo: positiveDecimalString.optional(),
-  comisionProveedorPct: z.number().min(0).max(100).optional(),
-});
+export const proveedorConfigUpsertSchema = z
+  .object({
+    apiUrl: z
+      .string()
+      .url()
+      .refine(isSsrfSafeUrlSync, {
+        message: "apiUrl debe ser https y no apuntar a hosts internos/privados",
+      })
+      .optional(),
+    apiKeyEncrypted: z.string().min(8).max(500).optional(),
+    webhookSecretEncrypted: z.string().min(8).max(500).optional(),
+    /** Plaintext input for new clients; encrypted by the API before persistence. */
+    apiKey: z.string().min(8).max(500).optional(),
+    webhookSecret: z.string().min(8).max(500).optional(),
+    isPrimario: z.boolean().optional(),
+    isActive: z.boolean().optional(),
+    saldoPrefondeado: positiveDecimalString.optional(),
+    saldoAlertaMinimo: positiveDecimalString.optional(),
+    comisionProveedorPct: z.number().min(0).max(100).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.apiKey && value.apiKeyEncrypted) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["apiKey"],
+        message: "Envía apiKey o apiKeyEncrypted, no ambos",
+      });
+    }
+    if (value.webhookSecret && value.webhookSecretEncrypted) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["webhookSecret"],
+        message: "Envía webhookSecret o webhookSecretEncrypted, no ambos",
+      });
+    }
+  });
 
 export const recargaIdParamSchema = z.object({ id: z.string().min(1) });
 export const proveedorCodigoParamSchema = z.object({ codigo: proveedorEnum });

@@ -1,6 +1,7 @@
 import { PERMISSIONS } from "@gaespos/permissions";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
+import { getRetailAccessScope } from "../retail-access-scope.js";
 import {
   DevolucionOnlineError,
   aprobarSolicitud,
@@ -32,18 +33,44 @@ const aprobarSchema = z.object({
 });
 const rechazarSchema = z.object({ motivo: z.string().min(3).max(500) });
 
+function solicitudScopeWhere(id: string, sucursalIds: string[]) {
+  return {
+    id,
+    pedido: {
+      OR: [
+        { ventaGenerada: { sucursalId: { in: sucursalIds } } },
+        { ventaIdGenerada: null, sucursalPickupId: { in: sucursalIds } },
+      ],
+    },
+  };
+}
+
 /** Bandeja de solicitudes de devolución de la tienda (lado negocio). */
 const devolucionesOnlineRoutes: FastifyPluginAsync = async (app) => {
   app.get("/", async (req) => {
     req.requirePerm(PERMISSIONS.VENTAS_LEER);
     const q = listQuery.parse(req.query);
-    return listarSolicitudesAdmin(req.tenantPrisma, q.estado);
+    const scope = await getRetailAccessScope(req);
+    return listarSolicitudesAdmin(req.tenantPrisma, q.estado, scope.owner ? undefined : scope.branchIds);
   });
 
   app.post("/:id/aprobar", async (req, reply) => {
     req.requirePerm(PERMISSIONS.VENTAS_DEVOLVER);
     const { id } = idParam.parse(req.params);
     const body = aprobarSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    const solicitud = scope.owner
+      ? await req.tenantPrisma.solicitudDevolucion.findUnique({
+          where: { id },
+          include: { pedido: { select: { sucursalPickupId: true, ventaGenerada: { select: { sucursalId: true } } } } },
+        })
+      : await req.tenantPrisma.solicitudDevolucion.findFirst({
+          where: solicitudScopeWhere(id, scope.branchIds),
+          include: { pedido: { select: { sucursalPickupId: true, ventaGenerada: { select: { sucursalId: true } } } } },
+        });
+    if (!solicitud) {
+      return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Solicitud no encontrada" });
+    }
     // Una aprobación durable no puede timbrar: la nota fiscal se emite aparte al conciliar.
     if (body.emitirCfdiEgreso)
       return reply.code(422).send({
@@ -51,6 +78,13 @@ const devolucionesOnlineRoutes: FastifyPluginAsync = async (app) => {
       });
     if (body.metodoReembolso === "efectivo" && !body.cajaId)
       return reply.code(422).send({ message: "Selecciona la caja que entrega el efectivo" });
+    if (body.cajaId) {
+      const sucursalId = solicitud.pedido.ventaGenerada?.sucursalId ?? solicitud.pedido.sucursalPickupId;
+      const caja = sucursalId
+        ? await req.tenantPrisma.caja.findFirst({ where: { id: body.cajaId, sucursalId }, select: { id: true } })
+        : null;
+      if (!caja) return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Caja no encontrada para la sucursal del pedido" });
+    }
     const cfg = await req.tenantPrisma.cfdiConfig.findFirst();
     const provider = app.fiscalProviderFactory(
       cfg
@@ -99,6 +133,11 @@ const devolucionesOnlineRoutes: FastifyPluginAsync = async (app) => {
     const body = z
       .object({ reference: z.string().min(1).max(150).optional() })
       .parse(req.body ?? {});
+    const scope = await getRetailAccessScope(req);
+    const solicitud = scope.owner
+      ? await req.tenantPrisma.solicitudDevolucion.findUnique({ where: { id }, select: { id: true } })
+      : await req.tenantPrisma.solicitudDevolucion.findFirst({ where: solicitudScopeWhere(id, scope.branchIds), select: { id: true } });
+    if (!solicitud) return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Solicitud no encontrada" });
     try {
       return await reconcileBankRefund(
         req.tenantPrisma,
@@ -120,6 +159,11 @@ const devolucionesOnlineRoutes: FastifyPluginAsync = async (app) => {
     req.requirePerm(PERMISSIONS.VENTAS_DEVOLVER);
     const { id } = idParam.parse(req.params);
     const body = rechazarSchema.parse(req.body);
+    const scope = await getRetailAccessScope(req);
+    const solicitud = scope.owner
+      ? await req.tenantPrisma.solicitudDevolucion.findUnique({ where: { id }, select: { id: true } })
+      : await req.tenantPrisma.solicitudDevolucion.findFirst({ where: solicitudScopeWhere(id, scope.branchIds), select: { id: true } });
+    if (!solicitud) return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Solicitud no encontrada" });
     try {
       return await rechazarSolicitud(req.tenantPrisma, req.principal.userId, id, body.motivo);
     } catch (err) {
